@@ -1,6 +1,7 @@
 from app.integrations import (
     CustomerCandidateRecord,
     CustomerQuery,
+    HermesConnector,
     rank_candidates,
 )
 
@@ -31,3 +32,59 @@ def test_strong_fields_rank_above_name_only() -> None:
         "crm-name",
     ]
     assert matches[0]["evidence"]["allow_auto_link"] is True
+
+
+def test_connector_uses_private_candidate_body_and_reads_detailed_status(monkeypatch) -> None:
+    calls = []
+
+    class Response:
+        content = b"{}"
+
+        def __init__(self, data):
+            self.data = data
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return self.data
+
+    def fake_request(method, url, **kwargs):
+        calls.append((method, url, kwargs))
+        if url.endswith("/customer-candidates"):
+            return Response(
+                {
+                    "items": [
+                        {
+                            "external_customer_id": "cust_" + "a" * 24,
+                            "display_name": "示例客户",
+                            "phone_suffix": "1234",
+                        }
+                    ]
+                }
+            )
+        return Response(
+            {
+                "status": "synced",
+                "file_status": "synced",
+                "memory_status": "needs_attention",
+                "withdrawal_status": "not_requested",
+            }
+        )
+
+    monkeypatch.setattr("app.integrations.httpx.request", fake_request)
+    connector = HermesConnector.__new__(HermesConnector)
+    connector.base_url = "http://bridge"
+    connector.headers = {"Authorization": "Bearer token"}
+
+    candidates = connector.search_candidates(CustomerQuery("示例客户", phone_suffix="1234"))
+    assert candidates[0].display_name == "示例客户"
+    assert calls[0][0] == "POST"
+    assert calls[0][2]["json"] == {"name": "示例客户", "phone_suffix": "1234"}
+    assert "params" not in calls[0][2]
+
+    details = connector.get_sync_details("review_" + "b" * 32)
+    assert details.status == "synced"  # legacy compatibility
+    assert details.file_status == "synced"
+    assert details.memory_status == "needs_attention"
+    assert details.withdrawal_status == "not_requested"

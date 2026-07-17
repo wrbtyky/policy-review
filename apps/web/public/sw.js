@@ -1,7 +1,7 @@
-const CACHE = "policy-review-shell-v9";
+const CACHE = "policy-review-shell-v10";
 self.addEventListener("install", (event) => {
   event.waitUntil(
-    caches.open(CACHE).then((cache) => cache.addAll(["/"])).then(() => self.skipWaiting()),
+    caches.open(CACHE).then((cache) => cache.addAll(["/", "/icon.svg", "/manifest.webmanifest"])).then(() => self.skipWaiting()),
   );
 });
 self.addEventListener("activate", (event) => {

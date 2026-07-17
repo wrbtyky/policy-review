@@ -7,8 +7,20 @@
 data
 tmp
 output
+release
 apps/web/node_modules
 apps/web/dist
 .env
 .env.production
+*.db
+*.sqlite*
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.bak
+*.backup
+*.pem
+*.key
+新建 文本文档.txt
 *.log

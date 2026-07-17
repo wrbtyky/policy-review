@@ -404,6 +404,13 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
         raise ValueError("至少需要一份报告")
     if len(reports) == 1:
         return reports[0]
+    known_names = {
+        re.sub(r"[\s·•._-]+", "", str(report.summary.get("customer_name") or "")).casefold()
+        for report in reports
+        if report.summary.get("customer_name")
+    }
+    if len(known_names) > 1:
+        raise ValueError("多份 PDF 的客户姓名不一致，不能合并到同一份保单检视")
     policies: dict[str, dict[str, Any]] = {}
     issues: list[dict[str, Any]] = []
     conflicting_policy_numbers: set[str] = set()
@@ -459,21 +466,56 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
             else:
                 policies[policy_number] = dict(policy)
         for schedule in report.schedules:
-            schedules[schedule["month"]] = schedule
-    summary = dict(reports[-1].summary)
-    summary["policy_count"] = len(policies)
+            month = schedule["month"]
+            existing_schedule = schedules.get(month)
+            if not existing_schedule:
+                schedules[month] = dict(schedule)
+                continue
+            same_amount = abs(
+                float(existing_schedule.get("amount") or 0) - float(schedule.get("amount") or 0)
+            ) <= 0.01
+            if same_amount:
+                existing_schedule["policy_numbers"] = sorted(
+                    set(existing_schedule.get("policy_numbers", []))
+                    | set(schedule.get("policy_numbers", []))
+                )
+            else:
+                issues.append(
+                    {
+                        "code": "PREMIUM_SCHEDULE_CONFLICT",
+                        "severity": "important",
+                        "message": f"多份报告的 {month} 待缴保费金额不一致，发布前必须人工核对。",
+                        "month": month,
+                        "amounts": [existing_schedule.get("amount"), schedule.get("amount")],
+                    }
+                )
+    summary = dict(reports[0].summary)
+    merged_policies = list(policies.values())
+    summary["policy_count"] = len(merged_policies)
+    summary["total_paid"] = round(
+        sum(float(item.get("total_paid") or 0) for item in merged_policies), 2
+    )
+    summary["cash_value"] = round(
+        sum(float(item.get("cash_value") or 0) for item in merged_policies), 2
+    )
+    summary["account_value"] = round(
+        sum(float(item.get("account_value") or 0) for item in merged_policies), 2
+    )
+    summary["next_year_premium"] = round(
+        sum(float(item.get("amount") or 0) for item in schedules.values()), 2
+    )
     issues.append(
         {
             "code": "MULTI_SOURCE_MERGED",
             "severity": "info",
             "message": (
-                f"已合并 {len(reports)} 份报告；统计概览采用最后上传报告，保单按关键字段去重。"
+                f"已合并 {len(reports)} 份同一客户报告；保单按保单号去重，汇总金额已重新勾稽。"
             ),
         }
     )
     return ParsedReport(
         summary=summary,
-        policies=list(policies.values()),
+        policies=merged_policies,
         schedules=list(schedules.values()),
         issues=issues,
         source_count=len(reports),

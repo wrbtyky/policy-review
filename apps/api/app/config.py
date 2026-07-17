@@ -23,6 +23,13 @@ class Settings:
     session_secret: str
     totp_secret: str | None
     job_ttl_minutes: int
+    max_upload_files: int
+    max_pdf_bytes: int
+    max_upload_total_bytes: int
+    api_sweep_interval_seconds: int
+    orphan_grace_seconds: int
+    worker_interval_seconds: int
+    worker_heartbeat_timeout_seconds: int
     data_retention_days: int
     integration_enabled: bool
     ai_feature_enabled: bool
@@ -68,6 +75,28 @@ class Settings:
             errors.append("APP_ALLOWED_ORIGINS must contain production HTTPS origins only")
         if not 1 <= self.data_retention_days <= 7:
             errors.append("APP_DATA_RETENTION_DAYS must be between 1 and 7")
+        if not 1 <= self.job_ttl_minutes <= 1440:
+            errors.append("APP_JOB_TTL_MINUTES must be between 1 and 1440")
+        if not 1 <= self.max_upload_files <= 20:
+            errors.append("APP_MAX_UPLOAD_FILES must be between 1 and 20")
+        if not 1024 * 1024 <= self.max_pdf_bytes <= 100 * 1024 * 1024:
+            errors.append("APP_MAX_PDF_BYTES must be between 1 MB and 100 MB")
+        if not self.max_pdf_bytes <= self.max_upload_total_bytes <= 400 * 1024 * 1024:
+            errors.append(
+                "APP_MAX_UPLOAD_TOTAL_BYTES must be at least APP_MAX_PDF_BYTES "
+                "and no more than 400 MB"
+            )
+        if not 15 <= self.api_sweep_interval_seconds <= 3600:
+            errors.append("APP_API_SWEEP_INTERVAL_SECONDS must be between 15 and 3600")
+        if not 0 <= self.orphan_grace_seconds <= 3600:
+            errors.append("APP_ORPHAN_GRACE_SECONDS must be between 0 and 3600")
+        if not 15 <= self.worker_interval_seconds <= 3600:
+            errors.append("APP_WORKER_INTERVAL_SECONDS must be between 15 and 3600")
+        if self.worker_heartbeat_timeout_seconds < self.worker_interval_seconds * 2:
+            errors.append(
+                "APP_WORKER_HEARTBEAT_TIMEOUT_SECONDS must be at least twice "
+                "APP_WORKER_INTERVAL_SECONDS"
+            )
         if self.ai_feature_enabled:
             if not self.ai_license_secret or len(self.ai_license_secret) < 32:
                 errors.append("APP_AI_LICENSE_SECRET must contain at least 32 characters")
@@ -114,6 +143,17 @@ def get_settings() -> Settings:
         session_secret=os.getenv("APP_SESSION_SECRET", "development-only-secret"),
         totp_secret=os.getenv("APP_TOTP_SECRET") or None,
         job_ttl_minutes=int(os.getenv("APP_JOB_TTL_MINUTES", "30")),
+        max_upload_files=int(os.getenv("APP_MAX_UPLOAD_FILES", "10")),
+        max_pdf_bytes=int(os.getenv("APP_MAX_PDF_BYTES", str(50 * 1024 * 1024))),
+        max_upload_total_bytes=int(
+            os.getenv("APP_MAX_UPLOAD_TOTAL_BYTES", str(200 * 1024 * 1024))
+        ),
+        api_sweep_interval_seconds=int(os.getenv("APP_API_SWEEP_INTERVAL_SECONDS", "60")),
+        orphan_grace_seconds=int(os.getenv("APP_ORPHAN_GRACE_SECONDS", "300")),
+        worker_interval_seconds=int(os.getenv("APP_WORKER_INTERVAL_SECONDS", "60")),
+        worker_heartbeat_timeout_seconds=int(
+            os.getenv("APP_WORKER_HEARTBEAT_TIMEOUT_SECONDS", "180")
+        ),
         data_retention_days=int(os.getenv("APP_DATA_RETENTION_DAYS", "7")),
         integration_enabled=_bool("APP_INTEGRATION_ENABLED", False),
         ai_feature_enabled=_bool("APP_AI_FEATURE_ENABLED", False),

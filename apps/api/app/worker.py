@@ -10,29 +10,48 @@ import time
 
 from .config import get_settings
 from .db import SessionLocal, create_schema
-from .services import cleanup_expired_customer_data, cleanup_expired_jobs
+from .deletions import cleanup_expired_tombstones, process_pending_deletions
+from .health import record_worker_heartbeat
+from .services import cleanup_expired_customer_data
 
 LOGGER = logging.getLogger("policy-review-worker")
 
 
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
-    create_schema()
     settings = get_settings()
+    settings.validate_for_startup()
+    if settings.env != "production":
+        create_schema()
     while True:
+        healthy = False
         db = SessionLocal()
         try:
-            removed = cleanup_expired_jobs(db, settings)
-            if removed:
-                LOGGER.info("expired jobs cleaned: %s", removed)
             retention = cleanup_expired_customer_data(db, settings)
             if retention["customers"] or retention["audit_events"]:
                 LOGGER.info("expired customer data cleaned: %s", retention)
+            deletions = process_pending_deletions(db, settings)
+            if deletions:
+                LOGGER.info("pending customer deletions processed: %s", deletions)
+            tombstones = cleanup_expired_tombstones(db)
+            if tombstones:
+                LOGGER.info("expired deletion tombstones cleaned: %s", tombstones)
+            healthy = True
         except Exception:
+            db.rollback()
             LOGGER.exception("maintenance cycle failed")
         finally:
             db.close()
-        time.sleep(60)
+
+        heartbeat_db = SessionLocal()
+        try:
+            record_worker_heartbeat(heartbeat_db, healthy=healthy)
+        except Exception:
+            heartbeat_db.rollback()
+            LOGGER.exception("worker heartbeat failed")
+        finally:
+            heartbeat_db.close()
+        time.sleep(settings.worker_interval_seconds)
 
 
 if __name__ == "__main__":

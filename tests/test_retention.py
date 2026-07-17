@@ -29,7 +29,7 @@ def test_retention_deletes_expired_jobs_and_customer_data(tmp_path) -> None:
 
     Base.metadata.create_all(engine)
     now = datetime.now(UTC)
-    settings = replace(get_settings(), data_retention_days=7)
+    settings = replace(get_settings(), data_retention_days=7, temp_dir=tmp_path)
     expired_job_dir = tmp_path / "expired-job"
     expired_job_dir.mkdir()
 
@@ -67,6 +67,7 @@ def test_retention_deletes_expired_jobs_and_customer_data(tmp_path) -> None:
         )
         db.add(
             ReviewJob(
+                id="expired-job",
                 temp_dir=str(expired_job_dir),
                 files_json=[{"name": "private.pdf"}],
                 expires_at=now - timedelta(minutes=1),

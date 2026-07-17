@@ -798,6 +798,41 @@ body,
 .candidate-list article button { grid-column:2;grid-row:1/3;margin:0;align-self:center; }
 .hermes-linked { border-color:#cfe0da; }
 
+.policy-editor { margin-top:14px;padding:20px;background:#fff;border:1px solid #d9dfdc;border-radius:18px; }
+.policy-editor-heading { display:flex;justify-content:space-between;gap:24px;align-items:end;margin-bottom:14px; }
+.policy-editor-heading h3 { margin:4px 0 0;color:#18332c; }
+.policy-editor-heading p { max-width:620px;margin:0;color:#66766f;font-size:12px; }
+.policy-editor-list { display:grid;gap:9px;max-height:760px;overflow:auto;padding-right:4px; }
+.policy-editor-list details { border:1px solid #e1e5e2;border-radius:12px;background:#fbfcfb;overflow:hidden; }
+.policy-editor-list summary { display:grid;grid-template-columns:32px 1fr auto;gap:10px;align-items:center;padding:13px 15px;cursor:pointer; }
+.policy-editor-list summary span { display:grid;place-items:center;width:26px;height:26px;border-radius:50%;background:#e7efe9;color:#34614f;font-weight:700;font-size:12px; }
+.policy-editor-list summary code { color:#8f6f3e;font-size:12px; }
+.policy-editor-grid { display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;padding:15px;border-top:1px solid #e1e5e2;background:#fff; }
+.policy-editor-grid label { color:#66766f;font-size:12px; }
+.policy-editor-grid input,.policy-editor-grid textarea { display:block;width:100%;margin-top:6px;padding:10px 11px;border:1px solid #ced8d2;border-radius:8px;background:#fff;color:#18332c;resize:vertical; }
+.policy-editor-grid input:focus,.policy-editor-grid textarea:focus { outline:3px solid #87ad9b40;border-color:#4f826a; }
+.policy-editor-grid .coverage-editor { grid-column:1/-1; }
+.policy-editor-actions { display:flex;justify-content:space-between;align-items:center;gap:16px;margin-top:14px;padding-top:14px;border-top:1px solid #e5e9e6; }
+.policy-editor-actions span { color:#66766f;font-size:12px; }
+.policy-editor-actions button { border:0;border-radius:9px;padding:11px 15px;background:#15382f;color:#fff;font-weight:700; }
+.policy-editor-actions button:disabled { background:#a6b1ac; }
+.export-progress { display:block;margin-top:8px;color:#8b1e3f;font-size:12px; }
+.exports button.unencrypted-export { background:#99601e; }
+.hermes-linked-panel { margin-top:16px; }
+.sync-status-grid { display:grid;grid-template-columns:repeat(3,1fr);gap:9px;margin-top:10px; }
+.sync-status-grid > div { display:flex;justify-content:space-between;align-items:center;gap:10px;padding:12px 14px;border:1px solid #d8e4df;border-radius:10px;background:#fff; }
+.sync-status-grid span { color:#66766f;font-size:12px; }
+.sync-status-grid b { font-size:12px;color:#667085; }
+.sync-status-grid .sync-synced,.sync-status-grid .sync-completed { color:#16734b; }
+.sync-status-grid .sync-needs_attention,.sync-status-grid .sync-failed { color:#b42318; }
+.sync-status-grid .sync-syncing,.sync-status-grid .sync-pending { color:#99601e; }
+.sync-status-grid .sync-withdrawn { color:#475467; }
+.sync-error { padding:10px 12px;border-radius:8px;background:#fff1f0;color:#b42318;font-size:12px;overflow-wrap:anywhere; }
+.hermes-danger-actions { display:flex;justify-content:flex-end;gap:8px;margin-top:11px;flex-wrap:wrap; }
+.hermes-danger-actions button { border:1px solid #b8cdc4;border-radius:9px;padding:9px 12px;background:#fff;color:#245744;font-weight:700; }
+.hermes-danger-actions button.danger { border-color:#e6b8b3;color:#b42318; }
+.hermes-danger-actions button:disabled { opacity:.5; }
+
 @media (max-width: 900px) {
   .metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -856,6 +891,10 @@ body,
 
   .account-grid { grid-template-columns: 1fr; }
   .ai-entitlement,.hermes-linked,.editor-status { align-items:stretch;flex-direction:column; }
+  .policy-editor-heading,.policy-editor-actions { align-items:stretch;flex-direction:column; }
+  .policy-editor-grid { grid-template-columns:1fr; }
+  .policy-editor-grid .coverage-editor { grid-column:auto; }
+  .sync-status-grid { grid-template-columns:1fr; }
   .claim-editor { grid-template-columns:1fr; }
   .claim-editor label:nth-child(3),.claim-editor label:nth-child(4),.claim-editor small { grid-column:auto; }
   .candidate-list article { grid-template-columns:1fr; }

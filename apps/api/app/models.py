@@ -63,6 +63,8 @@ class Review(Base):
     issues_json: Mapped[list] = mapped_column(JSON, default=list)
     source_count: Mapped[int] = mapped_column(Integer, default=1)
     parser_version: Mapped[str] = mapped_column(String(32), default="cbitc-v2")
+    schema_version: Mapped[int] = mapped_column(Integer, default=1)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
     snapshot_id: Mapped[str | None] = mapped_column(String(36), nullable=True, unique=True)
     external_review_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -139,7 +141,10 @@ class AgentProfile(Base):
 
 class IntegrationLink(Base):
     __tablename__ = "integration_links"
-    __table_args__ = (UniqueConstraint("source_system", "external_customer_id"),)
+    __table_args__ = (
+        UniqueConstraint("source_system", "external_customer_id"),
+        UniqueConstraint("source_system", "customer_id"),
+    )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"))
@@ -157,6 +162,9 @@ class SyncAttempt(Base):
     review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"))
     idempotency_key: Mapped[str] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(32), default="pending")
+    file_status: Mapped[str] = mapped_column(String(32), default="pending")
+    memory_status: Mapped[str] = mapped_column(String(32), default="pending")
+    withdrawal_status: Mapped[str] = mapped_column(String(32), default="not_requested")
     external_review_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     retries: Mapped[int] = mapped_column(Integer, default=0)
     error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
@@ -164,6 +172,46 @@ class SyncAttempt(Base):
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=utcnow, onupdate=utcnow
     )
+
+
+class DeletionJob(Base):
+    """Durable, retryable deletion of local and connected customer data."""
+
+    __tablename__ = "deletion_jobs"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    customer_id: Mapped[str] = mapped_column(String(36), index=True)
+    requested_by: Mapped[str] = mapped_column(String(120), default="admin")
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    external_review_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    withdrawn_review_ids_json: Mapped[list] = mapped_column(JSON, default=list)
+    retries: Mapped[int] = mapped_column(Integer, default=0)
+    error_code: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+
+
+class DeletionTombstone(Base):
+    """PII-free marker replayed after a restore so deleted data cannot reappear."""
+
+    __tablename__ = "deletion_tombstones"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    subject_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    external_review_hashes_json: Mapped[list] = mapped_column(JSON, default=list)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    retain_until: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class WorkerHeartbeat(Base):
+    __tablename__ = "worker_heartbeats"
+
+    service_name: Mapped[str] = mapped_column(String(80), primary_key=True)
+    last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    details_json: Mapped[dict] = mapped_column(JSON, default=dict)
 
 
 class AuditEvent(Base):

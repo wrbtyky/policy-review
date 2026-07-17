@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
+from contextlib import suppress
 from contextlib import asynccontextmanager
 from dataclasses import asdict
 from datetime import UTC, datetime
@@ -19,6 +21,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
+from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from .ai_license import fingerprint, verify_license_key
@@ -29,10 +32,11 @@ from .ai_service import (
     session_answer,
     update_session_answer,
 )
-from .auth import AuthActor, login, logout, require_auth
+from .auth import COOKIE_NAME, AuthActor, login, logout, require_auth
 from .config import Settings, get_settings
 from .crm_payload import crm_review_payload
 from .db import SessionLocal, create_schema, get_db
+from .health import liveness_status, readiness_status
 from .integrations import (
     CustomerQuery,
     IntegrationUnavailable,
@@ -46,18 +50,21 @@ from .models import (
     AISession,
     AuditEvent,
     Customer,
+    DeletionJob,
     IntegrationLink,
     Review,
     ReviewJob,
     SyncAttempt,
 )
 from .reports import render_encrypted_html, render_long_png, render_pdf
+from .review_domain import normalize_review_data
 from .schemas import (
     AgentProfileUpdate,
     AIAnalysisResponse,
     AIAnswer,
     AILicenseActivate,
     CustomerLinkCreate,
+    CustomerCandidateQuery,
     CustomerResponse,
     ExportRequest,
     LoginRequest,
@@ -67,7 +74,12 @@ from .schemas import (
     ReviewResponse,
     UnlockRequest,
 )
-from .services import create_review_job, process_review_job, serialize_review
+from .services import (
+    create_review_job,
+    process_review_job,
+    run_temp_storage_sweeper,
+    serialize_review,
+)
 
 CONSENT_VERSION = "privacy-v2"
 
@@ -78,7 +90,13 @@ async def lifespan(_: FastAPI):
     config.validate_for_startup()
     if config.env != "production":
         create_schema()
-    yield
+    sweeper = asyncio.create_task(run_temp_storage_sweeper(config))
+    try:
+        yield
+    finally:
+        sweeper.cancel()
+        with suppress(asyncio.CancelledError):
+            await sweeper
 
 
 app = FastAPI(
@@ -108,10 +126,15 @@ async def security_guard(request: Request, call_next):
         and origin not in config.allowed_origins
     ):
         return JSONResponse(status_code=403, content={"detail": "请求来源不受信任"})
+    request_id = request.headers.get("X-Request-ID") or str(uuid4())
     response = await call_next(request)
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"
+    response.headers["X-Request-ID"] = request_id
+    if request.url.path.startswith("/api/"):
+        response.headers["Cache-Control"] = "no-store, private"
+        response.headers["Pragma"] = "no-cache"
     return response
 
 
@@ -141,11 +164,32 @@ def health(config: Settings = Depends(get_settings)) -> dict:
     }
 
 
+@app.get("/api/health/live")
+def health_live() -> dict[str, str]:
+    return liveness_status()
+
+
+@app.get("/api/health/ready")
+def health_ready(
+    db: Session = Depends(get_db), config: Settings = Depends(get_settings)
+):
+    payload, ready = readiness_status(db, config)
+    return JSONResponse(status_code=200 if ready else 503, content=payload)
+
+
 @app.get("/api/v1/auth/status")
-def auth_status(config: Settings = Depends(get_settings)) -> dict:
+def auth_status(request: Request, config: Settings = Depends(get_settings)) -> dict:
+    authenticated = config.auth_disabled
+    if not authenticated:
+        try:
+            require_auth(request, request.cookies.get(COOKIE_NAME), config)
+            authenticated = True
+        except HTTPException:
+            authenticated = False
     return {
         "authDisabled": config.auth_disabled,
         "totpRequired": bool(config.totp_secret),
+        "authenticated": authenticated,
     }
 
 
@@ -280,13 +324,18 @@ def unlock_review_job(
     expected = {item["id"] for item in job.files_json}
     if set(payload.passwords) != expected:
         raise HTTPException(status_code=400, detail="请为每份 PDF 提供密码")
-    job.status = "queued"
-    job.progress = 5
-    job.message = "密码已接收，等待解析"
+    claimed = db.execute(
+        update(ReviewJob)
+        .where(ReviewJob.id == job_id, ReviewJob.status == "awaiting_password")
+        .values(status="queued", progress=5, message="密码已接收，等待解析", error=None)
+    ).rowcount
     db.commit()
+    if claimed != 1:
+        raise HTTPException(status_code=409, detail="任务正在处理或已经完成，请勿重复提交")
     background.add_task(_run_job, job.id, dict(payload.passwords))
-    db.refresh(job)
-    return job
+    current = db.get(ReviewJob, job.id)
+    assert current is not None
+    return current
 
 
 @app.get(
@@ -337,19 +386,41 @@ def patch_review(
     review = db.get(Review, review_id)
     if not review or review.status != "draft":
         raise HTTPException(status_code=409, detail="只能修改待确认的检视")
-    values = payload.model_dump(exclude_unset=True)
-    if name := values.pop("customer_name", None):
+    values = payload.model_dump(exclude_unset=True, mode="json")
+    requested_revision = values.pop("revision", None)
+    requested_schema = values.pop("schema_version", review.schema_version)
+    if requested_schema != review.schema_version:
+        raise HTTPException(status_code=409, detail="审核数据版本不兼容，请刷新页面后重试")
+    if requested_revision is not None and requested_revision != review.revision:
+        raise HTTPException(status_code=409, detail="该检视已在其他页面更新，请刷新后再修改")
+    if "customer_name" in values:
+        name = str(values.pop("customer_name") or "").strip()
+        if not name:
+            raise HTTPException(status_code=422, detail="客户姓名不能为空")
         review.customer.name = name
-    mapping = {
-        "summary": "summary_json",
-        "policies": "policies_json",
-        "schedules": "schedules_json",
-        "issues": "issues_json",
-    }
-    for source, target in mapping.items():
-        if source in values:
-            setattr(review, target, values[source])
-    db.add(AuditEvent(event_type="review.draft.updated", actor=actor, entity_id=review.id))
+
+    summary = values.get("summary", review.summary_json)
+    policies = values.get("policies", review.policies_json)
+    schedules = values.get("schedules", review.schedules_json)
+    issues = values.get("issues", review.issues_json)
+    try:
+        (
+            review.summary_json,
+            review.policies_json,
+            review.schedules_json,
+            review.issues_json,
+        ) = normalize_review_data(summary, policies, schedules, issues)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="审核数据结构不正确") from exc
+    review.revision += 1
+    db.add(
+        AuditEvent(
+            event_type="review.draft.updated",
+            actor=actor,
+            entity_id=review.id,
+            payload_json={"revision": review.revision, "schema_version": review.schema_version},
+        )
+    )
     db.commit()
     db.refresh(review)
     return serialize_review(review)
@@ -374,12 +445,17 @@ def resolve_review_issue(
         raise HTTPException(status_code=404, detail="问题不存在")
     issues[issue_index] = {**issues[issue_index], "resolved": True, "resolved_by": actor}
     review.issues_json = issues
+    review.revision += 1
     db.add(
         AuditEvent(
             event_type="review.issue.resolved",
             actor=actor,
             entity_id=review.id,
-            payload_json={"issue_index": issue_index, "code": issues[issue_index].get("code")},
+            payload_json={
+                "issue_index": issue_index,
+                "code": issues[issue_index].get("code"),
+                "revision": review.revision,
+            },
         )
     )
     db.commit()
@@ -396,12 +472,29 @@ def confirm_review(review_id: str, actor: AuthActor, db: Session = Depends(get_d
     review = db.get(Review, review_id)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
+    if review.status != "draft":
+        raise HTTPException(status_code=409, detail="该检视已经确认，不能重复发布")
+    try:
+        (
+            review.summary_json,
+            review.policies_json,
+            review.schedules_json,
+            review.issues_json,
+        ) = normalize_review_data(
+            review.summary_json,
+            review.policies_json,
+            review.schedules_json,
+            review.issues_json,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail="审核数据结构不正确，不能发布") from exc
     if any(
         item.get("severity") != "info" and not item.get("resolved") for item in review.issues_json
     ):
         raise HTTPException(status_code=409, detail="仍有问题未确认，不能发布")
     review.status = "confirmed"
     review.snapshot_id = review.snapshot_id or str(uuid4())
+    review.revision += 1
     db.add(
         AuditEvent(
             event_type="review.snapshot.confirmed",
@@ -613,36 +706,82 @@ def list_customers(db: Session = Depends(get_db)):
     return db.query(Customer).order_by(Customer.created_at.desc()).all()
 
 
-@app.delete("/api/v1/customers/{customer_id}", dependencies=[Depends(require_auth)])
+def _deletion_response(job: DeletionJob) -> dict:
+    return {
+        "id": job.id,
+        "deletionJobId": job.id,
+        "customer_id": job.customer_id,
+        "status": job.status,
+        "retries": job.retries,
+        "error_code": job.error_code,
+        "created_at": job.created_at,
+        "updated_at": job.updated_at,
+        "completed_at": job.completed_at,
+    }
+
+
+@app.delete(
+    "/api/v1/customers/{customer_id}",
+    status_code=202,
+    dependencies=[Depends(require_auth)],
+)
 def delete_customer(customer_id: str, actor: AuthActor, db: Session = Depends(get_db)):
     customer = db.get(Customer, customer_id)
     if not customer:
         raise HTTPException(status_code=404, detail="客户不存在")
+    existing_job = (
+        db.query(DeletionJob)
+        .filter(
+            DeletionJob.customer_id == customer_id,
+            DeletionJob.status.in_(("pending", "syncing", "needs_attention")),
+        )
+        .one_or_none()
+    )
+    if existing_job:
+        return _deletion_response(existing_job)
     reviews = db.query(Review).filter_by(customer_id=customer.id).all()
     review_ids = [review.id for review in reviews]
-    links = db.query(IntegrationLink).filter_by(customer_id=customer.id).all()
     attempts = (
         db.query(SyncAttempt).filter(SyncAttempt.review_id.in_(review_ids)).all()
         if review_ids
         else []
     )
+    external_review_ids = sorted(
+        {
+            attempt.external_review_id
+            for attempt in attempts
+            if attempt.external_review_id and attempt.status != "withdrawn"
+        }
+    )
+    job = DeletionJob(
+        customer_id=customer.id,
+        requested_by=actor,
+        status="pending",
+        external_review_ids_json=external_review_ids,
+    )
+    db.add(job)
     db.add(
         AuditEvent(
-            event_type="review.customer.deleted",
+            event_type="review.customer.deletion.requested",
             actor=actor,
             entity_id=customer.id,
-            payload_json={
-                "external_customer_ids": [link.external_customer_id for link in links],
-                "external_review_ids": [
-                    attempt.external_review_id for attempt in attempts if attempt.external_review_id
-                ],
-                "integration_action": "withdraw_or_delete_pending" if links else "none",
-            },
+            payload_json={"deletion_job_id": job.id, "external_copy_count": len(external_review_ids)},
         )
     )
-    db.delete(customer)
     db.commit()
-    return {"ok": True}
+    db.refresh(job)
+    return _deletion_response(job)
+
+
+@app.get(
+    "/api/v1/customer-deletions/{deletion_job_id}",
+    dependencies=[Depends(require_auth)],
+)
+def customer_deletion_status(deletion_job_id: str, db: Session = Depends(get_db)):
+    job = db.get(DeletionJob, deletion_job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="删除任务不存在")
+    return _deletion_response(job)
 
 
 @app.get("/api/v1/agent-profile", dependencies=[Depends(require_auth)])
@@ -739,6 +878,27 @@ def integration_customer_candidates(
 
 
 @app.post(
+    "/api/v1/integrations/customer-candidates",
+    dependencies=[Depends(require_auth)],
+)
+def integration_customer_candidates_post(
+    payload: CustomerCandidateQuery,
+    config: Settings = Depends(get_settings),
+):
+    query = CustomerQuery(
+        payload.name, payload.phone_suffix, payload.birth_date, payload.id_suffix
+    )
+    try:
+        candidates = _connector(config).search_candidates(query)
+    except IntegrationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return [
+        {"candidate": asdict(item["candidate"]), "evidence": item["evidence"]}
+        for item in rank_candidates(query, candidates)
+    ]
+
+
+@app.post(
     "/api/v1/integrations/customer-links",
     dependencies=[Depends(require_auth)],
 )
@@ -765,7 +925,28 @@ def create_customer_link(
     )
     if existing and existing.customer_id != customer.id:
         raise HTTPException(status_code=409, detail="该 Hermes 客户已关联其他本地客户")
-    link = existing or IntegrationLink(
+    local_link = (
+        db.query(IntegrationLink)
+        .filter_by(source_system=payload.source_system, customer_id=customer.id)
+        .one_or_none()
+    )
+    if local_link and local_link.external_customer_id != candidate.external_customer_id:
+        active_sync = (
+            db.query(SyncAttempt)
+            .join(Review, Review.id == SyncAttempt.review_id)
+            .filter(
+                Review.customer_id == customer.id,
+                SyncAttempt.status.notin_(("withdrawn",)),
+                SyncAttempt.external_review_id.is_not(None),
+            )
+            .first()
+        )
+        if active_sync:
+            raise HTTPException(status_code=409, detail="请先撤回已同步报告，再改选 Hermes 客户")
+        db.delete(local_link)
+        db.flush()
+        local_link = None
+    link = existing or local_link or IntegrationLink(
         customer_id=customer.id,
         source_system=payload.source_system,
         external_customer_id=candidate.external_customer_id,
@@ -784,6 +965,49 @@ def create_customer_link(
     )
     db.commit()
     return {"id": link.id, "customer_id": customer.id, "candidate": asdict(candidate)}
+
+
+@app.delete(
+    "/api/v1/integrations/customer-links/{customer_id}",
+    dependencies=[Depends(require_auth)],
+)
+def delete_customer_link(
+    customer_id: str,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+):
+    customer = db.get(Customer, customer_id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="本地客户不存在")
+    link = db.query(IntegrationLink).filter_by(customer_id=customer_id).one_or_none()
+    if not link:
+        return {"ok": True}
+    active_sync = (
+        db.query(SyncAttempt)
+        .join(Review, Review.id == SyncAttempt.review_id)
+        .filter(
+            Review.customer_id == customer.id,
+            SyncAttempt.external_review_id.is_not(None),
+            SyncAttempt.status.notin_(("withdrawn",)),
+        )
+        .first()
+    )
+    if active_sync:
+        raise HTTPException(status_code=409, detail="请先撤回已同步报告，再解除客户关联")
+    external_customer_id = link.external_customer_id
+    db.delete(link)
+    customer.external_customer_id = None
+    customer.source_system = "local"
+    db.add(
+        AuditEvent(
+            event_type="integration.customer.unlinked",
+            actor=actor,
+            entity_id=customer.id,
+            payload_json={"external_customer_id_hash": fingerprint(external_customer_id)},
+        )
+    )
+    db.commit()
+    return {"ok": True}
 
 
 def _sync_response(attempt: SyncAttempt) -> dict:

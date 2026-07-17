@@ -1,52 +1,14 @@
-import { FormEvent, useEffect, useState } from "react";
+import { FormEvent, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
+import {api, ApiError, apiResponse, setUnauthorizedHandler} from "./api";
+import PolicyEditor from "./components/PolicyEditor";
+import {pollDeletionJob, pollReviewJob} from "./polling";
+import type {
+  AgentProfile, AIAnalysis, AIClaim, AIStatus, CandidateMatch, DeletionJob,
+  HermesLinkStatus, PolicyRecord, Review, ReviewView,
+} from "./types";
 
-type Issue = { message: string; severity: string; resolved?: boolean };
-type Review = {
-  id: string;
-  customer_id: string;
-  customer_name: string;
-  status: string;
-  summary: Record<string, any>;
-  policies: Array<Record<string, any>>;
-  schedules: Array<Record<string, any>>;
-  issues: Issue[];
-  view: Record<string, any>;
-  created_at: string;
-};
-type AgentProfile = {
-  display_name: string;
-  phone: string | null;
-  wechat: string | null;
-  qr_data_url: string | null;
-};
 type ExportFormat = "pdf" | "png" | "html";
-type AIClaim = {
-  title: string; content: string; severity: "info" | "attention" | "important";
-  field_refs: string[]; page_refs: number[]; uncertainty: string | null;
-};
-type AIAnalysis = {
-  id: string; review_id: string; snapshot_id: string | null; model: string;
-  reasoning_effort: string; approved: boolean; approved_by: string | null;
-  approved_at: string | null; created_at: string; updated_at: string;
-  draft: {summary: string; claims: AIClaim[]; disclaimer: string};
-};
-type AIStatus = {
-  configured: boolean; authorized: boolean; username: string; model: string | null;
-  reasoningEffort: string | null; entitlements: string[]; expiresAt: string | null;
-};
-type CandidateMatch = {
-  candidate: {
-    external_customer_id: string; display_name: string; phone_suffix: string | null;
-    birth_date: string | null; id_suffix: string | null;
-  };
-  evidence: {rule: string; score: number; allow_auto_link: boolean; field_results: Record<string, boolean>};
-};
-type HermesLinkStatus = {
-  enabled: boolean; linked: boolean; externalCustomerId: string | null;
-  confirmedBy: string | null; confirmedAt: string | null;
-  sync: {status: string; external_review_id: string | null; error_code: string | null} | null;
-};
 
 const CONSENT_VERSION = "privacy-v2";
 const CONSENT_ITEMS = [
@@ -71,14 +33,17 @@ const money = (value: number) => new Intl.NumberFormat("zh-CN", {
   style: "currency", currency: "CNY", maximumFractionDigits: 0,
 }).format(value || 0);
 
-async function api<T>(path: string, options?: RequestInit): Promise<T> {
-  const response = await fetch(path, { credentials: "include", ...options });
-  if (!response.ok) {
-    const body = await response.json().catch(() => ({ detail: "请求失败" }));
-    throw new Error(body.detail || "请求失败");
-  }
-  return response.json();
-}
+const STATUS_LABELS: Record<string, string> = {
+  pending: "待处理", syncing: "同步中", synced: "已同步", needs_attention: "需处理",
+  withdrawn: "已撤回", not_started: "未开始", disabled: "未启用", deleting: "删除中",
+  completed: "已完成", failed: "失败", unknown: "待获取",
+};
+const statusLabel = (value?: string | null) => STATUS_LABELS[value || "unknown"] || value || "待获取";
+const syncField = (sync: HermesLinkStatus["sync"], camel: "fileStatus" | "memoryStatus" | "withdrawalStatus") => {
+  if (!sync) return "not_started";
+  const snake = camel.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`) as keyof typeof sync;
+  return String(sync[camel] ?? sync[snake] ?? (camel === "fileStatus" ? sync.status : "unknown"));
+};
 
 export default function App() {
   const [reviews, setReviews] = useState<Review[]>([]);
@@ -88,6 +53,7 @@ export default function App() {
   const [customerName, setCustomerName] = useState("");
   const [exportPassword, setExportPassword] = useState("");
   const [exporting, setExporting] = useState<ExportFormat | null>(null);
+  const [exportElapsed, setExportElapsed] = useState(0);
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState("基础检视无需 AI，也能完整解析与导出");
   const [showAgent, setShowAgent] = useState(false);
@@ -110,6 +76,16 @@ export default function App() {
   const [hermesStatus, setHermesStatus] = useState<HermesLinkStatus | null>(null);
   const [hermesCandidates, setHermesCandidates] = useState<CandidateMatch[]>([]);
   const [hermesBusy, setHermesBusy] = useState(false);
+  const [policySaving, setPolicySaving] = useState(false);
+  const pollController = useRef<AbortController | null>(null);
+  const deletionController = useRef<AbortController | null>(null);
+
+  function resetAuthenticatedState() {
+    pollController.current?.abort();
+    deletionController.current?.abort();
+    setPasswords({}); setExportPassword(""); setAiCurrentPassword(""); setAiKey("");
+    setAuthenticated(false); setReviews([]); setActive(null); setBusy(false); setExporting(null);
+  }
 
   async function refresh(preferredId?: string) {
     const rows = await api<Review[]>("/api/v1/reviews");
@@ -119,18 +95,30 @@ export default function App() {
   }
 
   useEffect(() => {
+    setUnauthorizedHandler(resetAuthenticatedState);
     void (async () => {
       try {
-        const status = await api<{authDisabled: boolean}>("/api/v1/auth/status");
+        const status = await api<{authDisabled: boolean; authenticated?: boolean}>("/api/v1/auth/status");
         setAuthDisabled(status.authDisabled);
-        if (consentAccepted) await refresh();
-        setAuthenticated(true);
-        if (consentAccepted) {
+        let signedIn = status.authenticated ?? status.authDisabled;
+        // v0.5.x 兼容：旧接口没有 authenticated，使用受保护端点验证 Cookie。
+        if (status.authenticated === undefined && !status.authDisabled) {
+          try { await api<AgentProfile>("/api/v1/agent-profile"); signedIn = true; }
+          catch (error) { if (!(error instanceof ApiError && error.status === 401)) throw error; }
+        }
+        setAuthenticated(signedIn);
+        if (signedIn && consentAccepted) await refresh();
+        if (signedIn && consentAccepted) {
           void api<AgentProfile>("/api/v1/agent-profile").then(setAgent).catch(() => undefined);
         }
       } catch { setAuthenticated(false); }
       finally { setAuthReady(true); }
     })();
+    return () => {
+      setUnauthorizedHandler(null);
+      pollController.current?.abort();
+      deletionController.current?.abort();
+    };
   }, []);
   useEffect(() => { setCustomerName(active?.customer_name || ""); }, [active?.id]);
   useEffect(() => {
@@ -207,7 +195,17 @@ export default function App() {
   async function searchHermes() {
     if (!active) return; setHermesBusy(true);
     try {
-      const rows = await api<CandidateMatch[]>(`/api/v1/integrations/customer-candidates?name=${encodeURIComponent(active.customer_name)}`);
+      let rows: CandidateMatch[];
+      try {
+        rows = await api<CandidateMatch[]>("/api/v1/integrations/customer-candidates", {
+          method: "POST", headers: {"Content-Type": "application/json"},
+          body: JSON.stringify({name: active.customer_name}),
+        });
+      } catch (error) {
+        if (!(error instanceof ApiError) || ![404, 405, 422].includes(error.status)) throw error;
+        // 兼容一个发布周期的 v0.5.x GET 接口；新版本不会把姓名写进 URL/访问日志。
+        rows = await api<CandidateMatch[]>(`/api/v1/integrations/customer-candidates?name=${encodeURIComponent(active.customer_name)}`);
+      }
       setHermesCandidates(rows);
       setMessage(rows.length ? `找到 ${rows.length} 个 Hermes 候选客户，请人工确认` : "Hermes 中未找到同名候选客户");
     } catch (error) { setMessage((error as Error).message); }
@@ -236,6 +234,55 @@ export default function App() {
     finally { setHermesBusy(false); }
   }
 
+  async function withdrawHermes() {
+    if (!active || !window.confirm("撤回后，Hermes 客户文件和 Nowledge Mem 中的这份检视将停止作为有效资料使用。确认撤回？")) return;
+    setHermesBusy(true);
+    try {
+      await api(`/api/v1/integrations/reviews/${active.id}/sync`, {method: "DELETE"});
+      await loadHermesStatus(active.id); setMessage("Hermes 检视资料已撤回");
+    } catch (error) { setMessage((error as Error).message); }
+    finally { setHermesBusy(false); }
+  }
+
+  async function unlinkHermes() {
+    if (!active || !window.confirm("解除关联前请确认已撤回错误客户中的检视资料。解除后需要重新搜索并人工选择客户。")) return;
+    setHermesBusy(true);
+    try {
+      await api(`/api/v1/integrations/customer-links/${active.customer_id}`, {method: "DELETE"});
+      setHermesCandidates([]); await loadHermesStatus(active.id);
+      setMessage("客户关联已解除，请重新搜索并人工选择");
+    } catch (error) { setMessage((error as Error).message); }
+    finally { setHermesBusy(false); }
+  }
+
+  async function deleteCustomer() {
+    if (!active) return;
+    const accepted = window.confirm(
+      `确认删除“${active.customer_name}”的本地检视，并撤回 Hermes 与 Nowledge Mem 中的有效副本？此操作会进入可追踪的后台删除任务。`,
+    );
+    if (!accepted) return;
+    setHermesBusy(true);
+    try {
+      const started = await api<DeletionJob>(`/api/v1/customers/${active.customer_id}`, {method: "DELETE"});
+      const jobId = started.deletionJobId || started.deletion_job_id || started.id;
+      if (!jobId || started.status === "completed") {
+        await refresh(); setMessage("客户资料已删除并完成外部撤回"); return;
+      }
+      deletionController.current?.abort();
+      const controller = new AbortController(); deletionController.current = controller;
+      const result = await pollDeletionJob(jobId, controller.signal, (state) => {
+        setMessage(state.message || `正在删除客户资料：${statusLabel(state.status)}`);
+      });
+      if (result.status === "completed") {
+        setActive(null); await refresh(); setMessage("客户资料已删除并完成外部撤回");
+      } else {
+        setMessage(result.message || "删除任务需要人工处理，请查看同步状态");
+      }
+    } catch (error) {
+      if ((error as Error).name !== "AbortError") setMessage((error as Error).message);
+    } finally { setHermesBusy(false); deletionController.current = null; }
+  }
+
   async function upload(event: FormEvent) {
     event.preventDefault();
     if (!consentAccepted || !files.length) return;
@@ -251,31 +298,66 @@ export default function App() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ passwords: passwordMap }),
       });
+      setPasswords({});
       setMessage("正在解析，原 PDF 完成后会自动删除…");
-      const timer = window.setInterval(async () => {
-        const state = await api<any>(`/api/v1/review-jobs/${job.id}`);
-        setMessage(`${state.message} · ${state.progress}%`);
-        if (["completed", "failed", "expired", "awaiting_password"].includes(state.status)) {
-          window.clearInterval(timer);
-          setBusy(false);
-          if (state.status === "completed") {
-            await refresh(state.review_id);
-            setFiles([]); setPasswords({});
-          }
-        }
-      }, 1500);
+      pollController.current?.abort();
+      const controller = new AbortController();
+      pollController.current = controller;
+      const state = await pollReviewJob(job.id, controller.signal, (next) => {
+        setMessage(`${next.message} · ${next.progress}%`);
+      });
+      if (state.status === "completed" && state.review_id) {
+        await refresh(state.review_id);
+        setFiles([]);
+        setMessage("解析完成，请逐项核对保单字段");
+      } else if (state.status === "awaiting_password") {
+        setMessage("PDF 密码不正确，请重新选择文件并输入密码");
+      } else {
+        setMessage(state.error || state.message || "解析未完成，请重新上传");
+      }
     } catch (error) {
-      setBusy(false); setMessage((error as Error).message);
+      if ((error as Error).name !== "AbortError") setMessage((error as Error).message);
+    } finally {
+      setPasswords({});
+      setBusy(false);
+      pollController.current = null;
     }
+  }
+
+  async function savePolicies(policies: PolicyRecord[]) {
+    if (!active) return;
+    setPolicySaving(true);
+    try {
+      const updated = await api<Review>(`/api/v1/reviews/${active.id}/draft`, {
+        method: "PATCH", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          schemaVersion: active.schemaVersion || active.schema_version || "policy-review/v1",
+          revision: active.revision ?? 0,
+          policies,
+        }),
+      });
+      setActive(updated); await refresh(updated.id);
+      setMessage("逐保单修改已保存，汇总金额与分析模块已重新计算");
+    } catch (error) {
+      setMessage(error instanceof ApiError && error.status === 409
+        ? "这份报告已在别处更新。请刷新后重新核对，系统没有覆盖较新的修改。"
+        : (error as Error).message);
+    } finally { setPolicySaving(false); }
   }
 
   async function saveCustomerName() {
     if (!active || !customerName.trim()) return;
-    const updated = await api<Review>(`/api/v1/reviews/${active.id}/draft`, {
-      method: "PATCH", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ customer_name: customerName.trim() }),
-    });
-    setActive(updated); await refresh(updated.id); setMessage("客户姓名已保存");
+    try {
+      const updated = await api<Review>(`/api/v1/reviews/${active.id}/draft`, {
+        method: "PATCH", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          customer_name: customerName.trim(),
+          schemaVersion: active.schemaVersion || active.schema_version || "policy-review/v1",
+          revision: active.revision ?? 0,
+        }),
+      });
+      setActive(updated); await refresh(updated.id); setMessage("客户姓名已保存");
+    } catch (error) { setMessage((error as Error).message); }
   }
 
   async function resolveIssue(index: number) {
@@ -302,16 +384,20 @@ export default function App() {
     if (format === "pdf" && exportPassword && exportPassword.length < 6) {
       setMessage("PDF 导出密码至少 6 位；不加密时请清空密码框"); return;
     }
+    if (format === "pdf" && !exportPassword && !window.confirm("此 PDF 未设置密码，下载后任何拿到文件的人都可以查看。确认继续导出未加密 PDF？")) return;
+    if (format === "png" && !window.confirm("长图无法设置密码，保存或转发后可能被直接查看。确认继续导出未加密长图？")) return;
 
     const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
       || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
     // iOS 必须在用户点击的同步阶段创建窗口，否则异步生成后会被当作弹窗拦截。
     const previewWindow = isIOS ? window.open("", "_blank") : null;
     setExporting(format);
+    setExportElapsed(0);
+    const progressTimer = window.setInterval(() => setExportElapsed((value) => value + 1), 1000);
     setMessage(`正在生成 ${format.toUpperCase()}，请稍候…`);
     try {
       const password = format === "png" ? null : exportPassword || null;
-      const response = await fetch(`/api/v1/reviews/${active.id}/exports`, {
+      const response = await apiResponse(`/api/v1/reviews/${active.id}/exports`, {
         method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ format, password }),
       });
@@ -348,7 +434,10 @@ export default function App() {
       previewWindow?.close();
       setMessage((error as Error).message || "导出失败，请查看服务器日志");
     } finally {
+      window.clearInterval(progressTimer);
       setExporting(null);
+      setExportElapsed(0);
+      setExportPassword("");
     }
   }
 
@@ -406,7 +495,7 @@ export default function App() {
   }
 
   const unresolved = active?.issues.filter((issue) => issue.severity !== "info" && !issue.resolved) || [];
-  const reportView = active?.view || {
+  const reportView: ReviewView = active?.view || {
     categories: [], members: [], matrixCategoryKeys: [], matrixCategoryLabels: {},
     coverageRows: [], scheduleRows: [], annualRows: [], educationCards: [], allocationCards: [],
     rateContext: {title: "", subtitle: "", accounts: [], observations: [], disclaimer: ""},
@@ -432,7 +521,7 @@ export default function App() {
       <button className="save-agent">保存顾问信息</button>
     </form>}
     <section className="hero">
-      <div><p className="eyebrow">让复杂保单回到清晰事实</p><h2>上传一次，校验后直接交付。</h2><p>{message}</p></div>
+      <div><p className="eyebrow">让复杂保单回到清晰事实</p><h2>上传一次，校验后直接交付。</h2><p aria-live="polite" role="status">{message}</p></div>
       <form className="upload" onSubmit={upload}>
         <label>选择加密 PDF<input type="file" accept="application/pdf" multiple onChange={(event) => setFiles(Array.from(event.target.files || []))} /></label>
         {files.map((file, index) => <label key={`${file.name}-${index}`}>{file.name}<input type="password" value={passwords[index] || ""} onChange={(event) => setPasswords({...passwords, [index]: event.target.value})} placeholder="密码只在本次任务内存中使用" /></label>)}
@@ -446,55 +535,56 @@ export default function App() {
           <div className="report-head"><div><span className="eyebrow">保障全景</span><h2>{active.customer_name}</h2></div><span className={`status ${active.status}`}>{active.status === "confirmed" ? "已确认" : "待校验"}</span></div>
           <div className="metrics"><div><small>有效保单</small><strong>{active.summary.policy_count}</strong><span>张</span></div><div><small>累计已交</small><strong>{money(active.summary.total_paid)}</strong></div><div><small>现金价值</small><strong>{money(active.summary.cash_value)}</strong></div><div><small>账户价值</small><strong>{money(active.summary.account_value)}</strong></div><div><small>未来一年待交</small><strong>{money(active.summary.next_year_premium)}</strong></div></div>
           {active.status === "draft" && <div className="review-controls"><div><label>确认客户姓名<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} /></label><button onClick={saveCustomerName}>保存姓名</button></div><p>解析结果必须由营销员确认后才能导出。</p></div>}
+          {active.status === "draft" && <PolicyEditor review={active} saving={policySaving} onSave={savePolicies} />}
           {active.issues.length > 0 && <div className="issues"><b>发布前请核对</b>{active.issues.map((issue, index) => <div className={issue.resolved ? "issue resolved" : "issue"} key={index}><p>{issue.message}</p>{active.status === "draft" && !issue.resolved && issue.severity !== "info" && <button onClick={() => resolveIssue(index)}>已对照原报告确认</button>}{issue.resolved && <span>已确认</span>}</div>)}</div>}
           {active.status === "draft" && <button className="confirm" disabled={unresolved.length > 0} onClick={confirmReview}>{unresolved.length ? `还有 ${unresolved.length} 项待确认` : "确认数据并生成快照"}</button>}
-          {active.status === "confirmed" && <div className="exports"><div><h3>导出正式报告</h3><p>密码可用于 PDF；离线 HTML 必须设置密码。生成期间请不要重复点击。</p></div><input type="password" value={exportPassword} onChange={(event) => setExportPassword(event.target.value)} placeholder="可选导出密码（HTML 必填）" /><div><button disabled={exporting !== null} onClick={() => download("pdf")}>{exporting === "pdf" ? "正在生成…" : "PDF"}</button><button disabled={exporting !== null} onClick={() => download("png")}>{exporting === "png" ? "正在生成…" : "长图"}</button><button disabled={exporting !== null} onClick={() => download("html")}>{exporting === "html" ? "正在生成…" : "加密 HTML"}</button></div></div>}
+          {active.status === "confirmed" && <div className="exports"><div><h3>导出正式报告</h3><p>PDF 密码可选；未填写时会导出未加密文件。离线 HTML 必须设置密码，长图始终未加密。</p>{exporting && <strong className="export-progress" role="status">正在生成 {exporting.toUpperCase()} · 已等待 {exportElapsed} 秒，请不要重复点击</strong>}</div><input type="password" value={exportPassword} onChange={(event) => setExportPassword(event.target.value)} placeholder="PDF 可选密码 · HTML 必填" /><div><button disabled={exporting !== null} onClick={() => download("pdf")}>{exporting === "pdf" ? `生成中 ${exportElapsed}s` : exportPassword ? "加密 PDF" : "PDF（未加密）"}</button><button className="unencrypted-export" disabled={exporting !== null} onClick={() => download("png")}>{exporting === "png" ? `生成中 ${exportElapsed}s` : "长图（未加密）"}</button><button disabled={exporting !== null} onClick={() => download("html")}>{exporting === "html" ? `生成中 ${exportElapsed}s` : "加密 HTML"}</button></div></div>}
           <nav className="report-tabs" aria-label="保单检视视角">
             <a href="#portfolio-view">保单结构</a><a href="#family-view">家庭成员</a><a href="#analysis-view">自动解读</a><a href="#payment-view">缴费计划</a><a href="#policy-list-view">保单清单</a>
           </nav>
 
           <section className="panorama-section" id="portfolio-view">
             <div className="panorama-title"><div><span>01</span><h3>保单结构总览</h3></div><p>按主险名称与类别进行确定性归类，仅表示存在相关保单，不代表保障额度充足。</p></div>
-            <div className="category-grid">{reportView.categories.map((category: any) => <div className="category-card" style={{"--category-color": category.color} as CSSProperties} key={category.key}><b>{category.label}</b><small>{category.description}</small><strong>{category.count} 张</strong><span>涉及 {category.memberCount} 位家庭成员</span></div>)}</div>
-            {reportView.coverageRows.length > 0 && <><div className="subsection-title"><h4>保障责任汇总</h4><span>来自原报告汇总页</span></div><div className="coverage-grid">{reportView.coverageRows.map((item: any) => <div key={item.key}><span>{item.label}</span><b>{String(item.value)}</b></div>)}</div></>}
+            <div className="category-grid">{reportView.categories.map((category) => <div className="category-card" style={{"--category-color": category.color} as CSSProperties} key={category.key}><b>{category.label}</b><small>{category.description}</small><strong>{category.count} 张</strong><span>涉及 {category.memberCount} 位家庭成员</span></div>)}</div>
+            {reportView.coverageRows.length > 0 && <><div className="subsection-title"><h4>保障责任汇总</h4><span>来自原报告汇总页</span></div><div className="coverage-grid">{reportView.coverageRows.map((item) => <div key={item.key}><span>{item.label}</span><b>{String(item.value)}</b></div>)}</div></>}
             <div className="subsection-title"><h4>六类保障解决什么问题</h4><span>通用知识，不构成个性化投保建议</span></div>
-            <div className="education-grid">{reportView.educationCards.map((item: any) => <div className="education-card" style={{"--category-color": reportView.categories.find((category: any) => category.key === item.key)?.color || "#667085"} as CSSProperties} key={item.key}><div><b>{item.label}</b><span>{item.slogan}</span></div><ul>{item.functions.map((value: string) => <li key={value}>{value}</li>)}</ul><p>{item.verify}</p></div>)}</div>
+            <div className="education-grid">{reportView.educationCards.map((item) => <div className="education-card" style={{"--category-color": reportView.categories.find((category) => category.key === item.key)?.color || "#667085"} as CSSProperties} key={item.key}><div><b>{item.label}</b><span>{item.slogan}</span></div><ul>{item.functions.map((value) => <li key={value}>{value}</li>)}</ul><p>{item.verify}</p></div>)}</div>
             <div className="subsection-title"><h4>家庭保险资产配置推荐</h4><span>按功能分层的检视框架，不推荐具体产品或个性化保额</span></div>
-            <div className="allocation-grid">{reportView.allocationCards.map((item: any) => <div className={`allocation-card ${item.status}`} key={item.key}><div><span>{item.account}</span><b>{item.label}</b></div><p>{item.purpose}</p><strong>{item.evidence}</strong>{item.pending > 0 && <em>{item.pending} 位出现报告汇总为 0，需优先核对</em>}<small>{item.reviewFocus}</small></div>)}</div>
+            <div className="allocation-grid">{reportView.allocationCards.map((item) => <div className={`allocation-card ${item.status}`} key={item.key}><div><span>{item.account}</span><b>{item.label}</b></div><p>{item.purpose}</p><strong>{item.evidence}</strong>{item.pending > 0 && <em>{item.pending} 位出现报告汇总为 0，需优先核对</em>}<small>{item.reviewFocus}</small></div>)}</div>
           </section>
 
           <section className="panorama-section" id="family-view">
             <div className="panorama-title"><div><span>02</span><h3>家庭成员保障视角</h3></div><p>先看每位家庭成员有哪些保单，再通过矩阵横向对比六大险种。</p></div>
-            <div className="member-cards">{reportView.members.map((member: any) => <div className="member-card" key={member.name}><div><b>{member.name}</b><span>{member.policyCount} 张保单</span></div>{reportView.matrixCategoryKeys.map((key: string) => <p key={key}><span>{reportView.matrixCategoryLabels[key]}</span><b className={`coverage-status ${member.coverage[key].status}`}>{member.coverage[key].label}</b></p>)}</div>)}</div>
+            <div className="member-cards">{reportView.members.map((member) => <div className="member-card" key={member.name}><div><b>{member.name}</b><span>{member.policyCount} 张保单</span></div>{reportView.matrixCategoryKeys.map((key) => <p key={key}><span>{reportView.matrixCategoryLabels[key]}</span><b className={`coverage-status ${member.coverage[key].status}`}>{member.coverage[key].label}</b></p>)}</div>)}</div>
             <div className="subsection-title"><h4>家庭成员 × 险种矩阵</h4><span>可左右滑动查看</span></div>
             <div className="matrix-legend"><span className="confirmed">明确金额</span><span className="present">已有保单，额度待确认</span><span className="reported_zero">原报告汇总为 0</span><span className="not_seen">本次资料未见</span></div>
-            <div className="data-table-wrap"><table className="matrix-table"><thead><tr><th>家庭成员</th>{reportView.matrixCategoryKeys.map((key: string) => <th key={key}>{reportView.matrixCategoryLabels[key]}</th>)}</tr></thead><tbody>{reportView.members.map((member: any) => <tr key={member.name}><th>{member.name}<small>{member.policyCount} 张</small></th>{reportView.matrixCategoryKeys.map((key: string) => <td key={key} className={member.coverage[key].status}>{member.coverage[key].label}</td>)}</tr>)}</tbody></table></div>
+            <div className="data-table-wrap"><table className="matrix-table"><thead><tr><th>家庭成员</th>{reportView.matrixCategoryKeys.map((key) => <th key={key}>{reportView.matrixCategoryLabels[key]}</th>)}</tr></thead><tbody>{reportView.members.map((member) => <tr key={member.name}><th>{member.name}<small>{member.policyCount} 张</small></th>{reportView.matrixCategoryKeys.map((key) => <td key={key} className={member.coverage[key].status}>{member.coverage[key].label}</td>)}</tr>)}</tbody></table></div>
           </section>
 
           <section className="panorama-section" id="analysis-view">
             <div className="panorama-title"><div><span>03</span><h3>家庭保障自动解读</h3></div><p>{reportView.insights.method}。结论均来自已识别字段，并保留“待确认”状态。</p></div>
             {reportView.insights.primaryConcern && <div className={`primary-concern priority-${reportView.insights.primaryConcern.priority.toLowerCase()}`}><span>{reportView.insights.primaryConcern.priority} 首要关注</span><b>{reportView.insights.primaryConcern.member}</b><p>{reportView.insights.primaryConcern.text}</p></div>}
             <div className="subsection-title"><h4>家庭保障状况梳理</h4><span>不使用总分，避免把资料缺失误判为保障不足</span></div>
-            <div className="checklist-grid">{reportView.insights.checklist.map((item: any, index: number) => <div className={`checklist-card ${item.status}`} key={item.key}><div><span>{String(index + 1).padStart(2, "0")}</span><b>{item.title}</b><em>{({good: "已确认", attention: "需关注", pending: "待评估", info: "已识别"} as Record<string, string>)[item.status]}</em></div><strong>{item.finding}</strong><p>{item.basis}</p></div>)}</div>
+            <div className="checklist-grid">{reportView.insights.checklist.map((item, index) => <div className={`checklist-card ${item.status}`} key={item.key}><div><span>{String(index + 1).padStart(2, "0")}</span><b>{item.title}</b><em>{({good: "已确认", attention: "需关注", pending: "待评估", info: "已识别"} as Record<string, string>)[item.status]}</em></div><strong>{item.finding}</strong><p>{item.basis}</p></div>)}</div>
             <div className="subsection-title"><h4>家庭保障亮点</h4><span>仅展示有字段依据的积极事实</span></div>
             <div className="highlight-list">{reportView.insights.highlights.map((item: string) => <p key={item}>{item}</p>)}</div>
             <div className="subsection-title"><h4>保障优化建议</h4><span>按家庭成员排列：P0 优先核对 · P1 重要关注 · P2 后续完善</span></div>
-            <div className="attention-grid">{reportView.insights.memberAttention.map((member: any) => <div className="attention-card" key={member.name}><div><b>{member.name}</b><span>{member.relation}</span></div>{member.items.map((item: any) => <p key={`${item.priority}-${item.text}`}><em className={item.priority.toLowerCase()}>{item.priority}</em>{item.text}</p>)}</div>)}</div>
+            <div className="attention-grid">{reportView.insights.memberAttention.map((member) => <div className="attention-card" key={member.name}><div><b>{member.name}</b><span>{member.relation}</span></div>{member.items.map((item) => <p key={`${item.priority}-${item.text}`}><em className={item.priority.toLowerCase()}>{item.priority}</em>{item.text}</p>)}</div>)}</div>
             <p className="analysis-disclaimer">{reportView.insights.disclaimer}</p>
-            <div className="rate-context"><div className="rate-context-head"><span>长期规划知识</span><h4>{reportView.rateContext.title}</h4><p>{reportView.rateContext.subtitle}</p></div><div className="account-grid">{reportView.rateContext.accounts.map((item: any, index: number) => <div key={item.key}><span>账户 {index + 1}</span><b>{item.label}</b><p>{item.purpose}</p><small>{item.boundary}</small></div>)}</div><ul>{reportView.rateContext.observations.map((item: string) => <li key={item}>{item}</li>)}</ul><p className="rate-disclaimer">{reportView.rateContext.disclaimer}</p></div>
+            <div className="rate-context"><div className="rate-context-head"><span>长期规划知识</span><h4>{reportView.rateContext.title}</h4><p>{reportView.rateContext.subtitle}</p></div><div className="account-grid">{reportView.rateContext.accounts.map((item, index) => <div key={item.key}><span>账户 {index + 1}</span><b>{item.label}</b><p>{item.purpose}</p><small>{item.boundary}</small></div>)}</div><ul>{reportView.rateContext.observations.map((item) => <li key={item}>{item}</li>)}</ul><p className="rate-disclaimer">{reportView.rateContext.disclaimer}</p></div>
             {aiAnalysis?.approved && <div className="approved-ai"><div><span>已由保险顾问人工确认</span><h4>AI 深度解读</h4><p>{aiAnalysis.draft.summary}</p></div><div className="approved-ai-claims">{aiAnalysis.draft.claims.map((claim, index) => <article key={`${claim.title}-${index}`}><span>{({info: "提示", attention: "需关注", important: "重要"} as const)[claim.severity]}</span><b>{claim.title}</b><p>{claim.content}</p>{claim.uncertainty && <em>待确认：{claim.uncertainty}</em>}</article>)}</div><p className="analysis-disclaimer">{aiAnalysis.draft.disclaimer}</p></div>}
           </section>
 
           {active.schedules.length > 0 && <section className="panorama-section" id="payment-view">
             <div className="panorama-title"><div><span>04</span><h3>未来缴费与家庭现金流</h3></div><p>同时展示未来一年和未来十年待交费，是否形成压力仍需结合家庭收入与负债。</p></div>
-            <div className="cashflow-metrics"><div><span>未来一年待交</span><b>{money(active.summary.next_year_premium)}</b></div><div><span>未来十年待交</span><b>{money(active.summary.future_ten_year_premium)}</b></div><div><span>未来全部待交</span><b>{money(active.summary.future_total_premium)}</b></div></div>
+            <div className="cashflow-metrics"><div><span>未来一年待交</span><b>{money(active.summary.next_year_premium)}</b></div><div><span>未来十年待交</span><b>{money(active.summary.future_ten_year_premium || 0)}</b></div><div><span>未来全部待交</span><b>{money(active.summary.future_total_premium || 0)}</b></div></div>
             <div className="data-table-wrap"><table className="payment-table"><thead><tr><th>月份</th><th>预计待交</th><th>涉及保单</th><th>保单号</th></tr></thead><tbody>{active.schedules.map((item) => <tr key={item.month}><td>{item.month}</td><td className="number-cell">{money(item.amount)}</td><td>{(item.policy_numbers || []).length} 张</td><td>{(item.policy_numbers || []).join("、") || "—"}</td></tr>)}</tbody></table></div>
-            {reportView.annualRows.length > 0 && <><div className="subsection-title"><h4>未来十年年度待交</h4><span>数据来自原报告“未来年度交费明细”</span></div><div className="annual-bars">{reportView.annualRows.map((item: any) => { const max = Math.max(...reportView.annualRows.map((row: any) => Number(row.amount) || 0), 1); return <div key={item.year}><span>{item.year}</span><i><u style={{width: `${Math.max(3, Number(item.amount) / max * 100)}%`}} /></i><b>{money(item.amount)}</b></div>; })}</div></>}
+            {reportView.annualRows.length > 0 && <><div className="subsection-title"><h4>未来十年年度待交</h4><span>数据来自原报告“未来年度交费明细”</span></div><div className="annual-bars">{reportView.annualRows.map((item) => { const max = Math.max(...reportView.annualRows.map((row) => Number(row.amount) || 0), 1); return <div key={item.year}><span>{item.year}</span><i><u style={{width: `${Math.max(3, Number(item.amount) / max * 100)}%`}} /></i><b>{money(item.amount)}</b></div>; })}</div></>}
           </section>}
 
           <section className="panorama-section" id="policy-list-view">
             <div className="panorama-title"><div><span>05</span><h3>分类保单明细表</h3></div><p>采用原系统的表格式呈现，可按险种快速查找每一张保单。</p></div>
-            {reportView.categories.map((category: any) => <details className="policy-group" open key={category.key} style={{"--category-color": category.color} as CSSProperties}><summary>{category.label}（共 {category.count} 张）<span>{category.description}</span></summary><div className="data-table-wrap"><table className="policy-table"><thead><tr><th>被保人</th><th>投保人</th><th>保单号</th><th>保单名称</th><th>保险公司</th><th>生效日期</th><th>满期日期</th><th>交费频率</th><th>交费期间</th><th>累计已交</th><th>现金价值</th></tr></thead><tbody>{category.policies.map((policy: any) => <tr key={policy.policy_number}><td>{policy.insured || "待确认"}</td><td>{policy.applicant || "待确认"}</td><td><code>{policy.policy_number}</code></td><td>{policy.product_name || "产品名称待确认"}</td><td>{policy.insurer || "待确认"}</td><td>{policy.effective_date || "待确认"}</td><td>{policy.expiry_date || "待确认"}</td><td>{policy.payment_frequency || "待确认"}</td><td>{policy.payment_period || "待确认"}</td><td className="number-cell">{money(policy.total_paid)}</td><td className="number-cell">{money(policy.cash_value)}</td></tr>)}</tbody></table></div></details>)}
+            {reportView.categories.map((category) => <details className="policy-group" open key={category.key} style={{"--category-color": category.color} as CSSProperties}><summary>{category.label}（共 {category.count} 张）<span>{category.description}</span></summary><div className="data-table-wrap"><table className="policy-table"><thead><tr><th>被保人</th><th>投保人</th><th>保单号</th><th>保单名称</th><th>保险公司</th><th>生效日期</th><th>满期日期</th><th>交费频率</th><th>交费期间</th><th>累计已交</th><th>现金价值</th></tr></thead><tbody>{category.policies.map((policy) => <tr key={policy.policy_number}><td>{policy.insured || "待确认"}</td><td>{policy.applicant || "待确认"}</td><td><code>{policy.policy_number}</code></td><td>{policy.product_name || "产品名称待确认"}</td><td>{policy.insurer || "待确认"}</td><td>{policy.effective_date || "待确认"}</td><td>{policy.expiry_date || "待确认"}</td><td>{policy.payment_frequency || "待确认"}</td><td>{policy.payment_period || "待确认"}</td><td className="number-cell">{money(policy.total_paid)}</td><td className="number-cell">{money(policy.cash_value)}</td></tr>)}</tbody></table></div></details>)}
           </section>
           <section className="ai-workbench">
             <div className="workbench-heading"><span>可选增值 · 授权后使用</span><h3>AI 深度解读</h3><p>只把已审核的去标识化结构化数据发送到 Hermes；原 PDF、PDF 密码和页面图片不会发送。模型固定为 gpt-5.6-sol，reasoning=medium。</p></div>
@@ -508,7 +598,26 @@ export default function App() {
             <div className="workbench-heading"><span>HERMES 客户资料</span><h3>关联并追加客户保单检视</h3><p>姓名只用于搜索候选人；同名时必须人工核对后选择。确认后会在对应客户文件夹生成“保单检视.md”，并更新 Nowledge Mem，且不写入 AI 解读。</p></div>
             {!hermesStatus?.enabled && <div className="feature-notice"><b>Hermes 客户资料连接器尚未启用</b><p>启用后可搜索客户，并把已审核保单资料追加到对应客户目录。</p></div>}
             {hermesStatus?.enabled && !hermesStatus.linked && <><button className="search-hermes" disabled={hermesBusy} onClick={searchHermes}>{hermesBusy ? "正在查询…" : `按姓名“${active.customer_name}”查找 Hermes 客户`}</button>{hermesCandidates.length > 1 && <p className="duplicate-warning">发现多个同名或近似候选，请逐项核对后选择，系统不会自动关联。</p>}<div className="candidate-list">{hermesCandidates.map((match) => <article key={match.candidate.external_customer_id}><div><b>{match.candidate.display_name}</b><span>匹配规则：{match.evidence.rule} · 分数 {match.evidence.score}</span></div><p>手机后四位：{match.candidate.phone_suffix || "未提供"} · 出生日期：{match.candidate.birth_date || "未提供"} · 证件后四位：{match.candidate.id_suffix || "未提供"}</p><button disabled={hermesBusy} onClick={() => linkHermes(match)}>确认是此客户</button></article>)}</div></>}
-            {hermesStatus?.linked && <div className="hermes-linked"><div><b>已人工关联 Hermes 客户</b><span>ID：{hermesStatus.externalCustomerId}</span><small>关联人：{hermesStatus.confirmedBy || "当前用户"}</small></div><button disabled={hermesBusy || active.status !== "confirmed" || hermesStatus.sync?.status === "synced"} onClick={syncHermes}>{hermesStatus.sync?.status === "synced" ? "已写入客户资料" : hermesBusy ? "正在写入…" : "确认并写入客户资料"}</button></div>}
+            {hermesStatus?.linked && <div className="hermes-linked-panel">
+              <div className="hermes-linked">
+                <div><b>已人工关联 Hermes 客户</b><span>ID：{hermesStatus.externalCustomerId}</span><small>关联人：{hermesStatus.confirmedBy || "当前用户"}</small></div>
+                <button
+                  disabled={hermesBusy || active.status !== "confirmed" || ["pending", "syncing"].includes(hermesStatus.sync?.status || "")}
+                  onClick={syncHermes}
+                >{hermesBusy ? "正在处理…" : hermesStatus.sync?.status === "synced" ? "重新核对同步状态" : "确认并写入客户资料"}</button>
+              </div>
+              <div className="sync-status-grid" aria-label="Hermes 同步状态">
+                <div><span>客户文件</span><b className={`sync-${syncField(hermesStatus.sync, "fileStatus")}`}>{statusLabel(syncField(hermesStatus.sync, "fileStatus"))}</b></div>
+                <div><span>Nowledge Mem</span><b className={`sync-${syncField(hermesStatus.sync, "memoryStatus")}`}>{statusLabel(syncField(hermesStatus.sync, "memoryStatus"))}</b></div>
+                <div><span>撤回状态</span><b className={`sync-${syncField(hermesStatus.sync, "withdrawalStatus")}`}>{statusLabel(syncField(hermesStatus.sync, "withdrawalStatus"))}</b></div>
+              </div>
+              {hermesStatus.sync?.error_code && <p className="sync-error">需处理：{hermesStatus.sync.error_code}</p>}
+              <div className="hermes-danger-actions">
+                <button disabled={hermesBusy || !hermesStatus.sync?.external_review_id || hermesStatus.sync?.status === "withdrawn"} onClick={withdrawHermes}>撤回本次检视</button>
+                <button disabled={hermesBusy} onClick={unlinkHermes}>解除关联并改选客户</button>
+                <button className="danger" disabled={hermesBusy} onClick={deleteCustomer}>删除客户及全部检视</button>
+              </div>
+            </div>}
           </section>
         </>}
       </article>
