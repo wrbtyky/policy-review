@@ -1,0 +1,14 @@
+.git
+.venv
+.uv-cache
+.npm-cache
+.pytest_cache
+.ruff_cache
+data
+tmp
+output
+apps/web/node_modules
+apps/web/dist
+.env
+.env.production
+*.log

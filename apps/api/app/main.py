@@ -1,0 +1,903 @@
+from __future__ import annotations
+
+import hmac
+from contextlib import asynccontextmanager
+from dataclasses import asdict
+from datetime import UTC, datetime
+from uuid import uuid4
+
+from fastapi import (
+    BackgroundTasks,
+    Depends,
+    FastAPI,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    Response,
+    UploadFile,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+from sqlalchemy.orm import Session
+
+from .ai_license import fingerprint, verify_license_key
+from .ai_service import (
+    active_grant,
+    generate_analysis,
+    serialize_session,
+    session_answer,
+    update_session_answer,
+)
+from .auth import AuthActor, login, logout, require_auth
+from .config import Settings, get_settings
+from .crm_payload import crm_review_payload
+from .db import SessionLocal, create_schema, get_db
+from .integrations import (
+    CustomerQuery,
+    IntegrationUnavailable,
+    get_connector,
+    rank_candidates,
+)
+from .model_gateway import ModelGatewayError
+from .models import (
+    AgentProfile,
+    AIAccessGrant,
+    AISession,
+    AuditEvent,
+    Customer,
+    IntegrationLink,
+    Review,
+    ReviewJob,
+    SyncAttempt,
+)
+from .reports import render_encrypted_html, render_long_png, render_pdf
+from .schemas import (
+    AgentProfileUpdate,
+    AIAnalysisResponse,
+    AIAnswer,
+    AILicenseActivate,
+    CustomerLinkCreate,
+    CustomerResponse,
+    ExportRequest,
+    LoginRequest,
+    ReviewJobCreated,
+    ReviewJobResponse,
+    ReviewPatch,
+    ReviewResponse,
+    UnlockRequest,
+)
+from .services import create_review_job, process_review_job, serialize_review
+
+CONSENT_VERSION = "privacy-v2"
+
+
+@asynccontextmanager
+async def lifespan(_: FastAPI):
+    config = get_settings()
+    config.validate_for_startup()
+    if config.env != "production":
+        create_schema()
+    yield
+
+
+app = FastAPI(
+    title="保单检视 API",
+    version="0.5.1",
+    description="基础检视无需 AI；授权后可通过 Hermes 生成并人工确认深度解读。",
+    lifespan=lifespan,
+)
+settings = get_settings()
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=list(settings.allowed_origins),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+@app.middleware("http")
+async def security_guard(request: Request, call_next):
+    config = get_settings()
+    origin = request.headers.get("origin")
+    if (
+        config.env == "production"
+        and request.method not in {"GET", "HEAD", "OPTIONS"}
+        and origin
+        and origin not in config.allowed_origins
+    ):
+        return JSONResponse(status_code=403, content={"detail": "请求来源不受信任"})
+    response = await call_next(request)
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["Referrer-Policy"] = "no-referrer"
+    response.headers["X-Frame-Options"] = "DENY"
+    return response
+
+
+def _run_job(job_id: str, passwords: dict[str, str]) -> None:
+    db = SessionLocal()
+    try:
+        process_review_job(db, job_id, passwords)
+    except Exception:
+        # 状态和安全清理由 service 统一记录；密码不会进入日志。
+        pass
+    finally:
+        passwords.clear()
+        db.close()
+
+
+@app.get("/api/health")
+def health(config: Settings = Depends(get_settings)) -> dict:
+    return {
+        "status": "ok",
+        "version": app.version,
+        "ai": {
+            "enabled": config.ai_enabled,
+            "entitlements": sorted(config.ai_entitlements) if config.ai_enabled else [],
+        },
+        "integration": {"enabled": config.integration_enabled},
+        "retention": {"days": config.data_retention_days},
+    }
+
+
+@app.get("/api/v1/auth/status")
+def auth_status(config: Settings = Depends(get_settings)) -> dict:
+    return {
+        "authDisabled": config.auth_disabled,
+        "totpRequired": bool(config.totp_secret),
+    }
+
+
+@app.post("/api/v1/auth/login")
+def auth_login(
+    payload: LoginRequest,
+    response: Response,
+    config: Settings = Depends(get_settings),
+):
+    login(payload, response, config)
+    return {"ok": True}
+
+
+@app.post("/api/v1/auth/logout")
+def auth_logout(response: Response):
+    logout(response)
+    return {"ok": True}
+
+
+def _ai_status(db: Session, actor: str, config: Settings) -> dict:
+    grant = active_grant(db, actor, "analysis", config)
+    return {
+        "configured": config.ai_enabled,
+        "authorized": bool(grant),
+        "username": actor,
+        "model": config.openai_model if config.ai_enabled else None,
+        "reasoningEffort": config.openai_reasoning_effort if config.ai_enabled else None,
+        "entitlements": grant.entitlements_json if grant else [],
+        "expiresAt": grant.expires_at if grant else None,
+    }
+
+
+@app.get("/api/v1/ai/status", dependencies=[Depends(require_auth)])
+def ai_status(
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    return _ai_status(db, actor, config)
+
+
+@app.post("/api/v1/ai/activate", dependencies=[Depends(require_auth)])
+def activate_ai_license(
+    payload: AILicenseActivate,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    if not config.ai_enabled or not config.ai_license_secret:
+        raise HTTPException(status_code=503, detail="AI 解读服务尚未配置")
+    if not hmac.compare_digest(actor, config.admin_username) or not hmac.compare_digest(
+        payload.current_password, config.admin_password
+    ):
+        raise HTTPException(status_code=401, detail="当前登录密码错误")
+    try:
+        claims = verify_license_key(payload.license_key, config.ai_license_secret)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if claims.username and not hmac.compare_digest(claims.username, actor):
+        raise HTTPException(status_code=403, detail="该授权 Key 不属于当前登录账号")
+    entitlements = sorted(set(claims.entitlements) & config.ai_entitlements)
+    if not entitlements:
+        raise HTTPException(status_code=403, detail="该授权 Key 不包含 AI 解读权限")
+    existing = db.query(AIAccessGrant).filter_by(license_id=claims.license_id).one_or_none()
+    if existing and existing.username != actor:
+        raise HTTPException(status_code=409, detail="该授权 Key 已绑定其他账号")
+    grant = existing or AIAccessGrant(
+        license_id=claims.license_id,
+        key_fingerprint=fingerprint(payload.license_key),
+        username=actor,
+        entitlements_json=entitlements,
+        expires_at=claims.expires_at,
+    )
+    if existing:
+        grant.key_fingerprint = fingerprint(payload.license_key)
+        grant.entitlements_json = entitlements
+        grant.expires_at = claims.expires_at
+        grant.revoked_at = None
+    db.add(grant)
+    db.add(
+        AuditEvent(
+            event_type="ai.license.activated",
+            actor=actor,
+            entity_id=grant.id,
+            payload_json={
+                "license_id": claims.license_id,
+                "entitlements": entitlements,
+                "expires_at": claims.expires_at.isoformat(),
+            },
+        )
+    )
+    db.commit()
+    return _ai_status(db, actor, config)
+
+
+@app.post(
+    "/api/v1/review-jobs",
+    response_model=ReviewJobCreated,
+    dependencies=[Depends(require_auth)],
+)
+def upload_review_job(
+    files: list[UploadFile],
+    consent: str | None = Header(default=None, alias="X-Policy-Review-Consent"),
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    if consent != CONSENT_VERSION:
+        raise HTTPException(status_code=428, detail="请先阅读并确认隐私、结论及非官方使用声明")
+    if not files:
+        raise HTTPException(status_code=400, detail="至少上传一份 PDF")
+    try:
+        job = create_review_job(db, files, config)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"id": job.id, "status": job.status, "files": job.files_json}
+
+
+@app.post(
+    "/api/v1/review-jobs/{job_id}/unlock",
+    response_model=ReviewJobResponse,
+    dependencies=[Depends(require_auth)],
+)
+def unlock_review_job(
+    job_id: str,
+    payload: UnlockRequest,
+    background: BackgroundTasks,
+    db: Session = Depends(get_db),
+):
+    job = db.get(ReviewJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    expected = {item["id"] for item in job.files_json}
+    if set(payload.passwords) != expected:
+        raise HTTPException(status_code=400, detail="请为每份 PDF 提供密码")
+    job.status = "queued"
+    job.progress = 5
+    job.message = "密码已接收，等待解析"
+    db.commit()
+    background.add_task(_run_job, job.id, dict(payload.passwords))
+    db.refresh(job)
+    return job
+
+
+@app.get(
+    "/api/v1/review-jobs/{job_id}",
+    response_model=ReviewJobResponse,
+    dependencies=[Depends(require_auth)],
+)
+def get_review_job(job_id: str, db: Session = Depends(get_db)):
+    job = db.get(ReviewJob, job_id)
+    if not job:
+        raise HTTPException(status_code=404, detail="任务不存在")
+    return job
+
+
+@app.get(
+    "/api/v1/reviews",
+    response_model=list[ReviewResponse],
+    dependencies=[Depends(require_auth)],
+)
+def list_reviews(db: Session = Depends(get_db)):
+    reviews = db.query(Review).order_by(Review.created_at.desc()).all()
+    return [serialize_review(review) for review in reviews]
+
+
+@app.get(
+    "/api/v1/reviews/{review_id}",
+    response_model=ReviewResponse,
+    dependencies=[Depends(require_auth)],
+)
+def get_review(review_id: str, db: Session = Depends(get_db)):
+    review = db.get(Review, review_id)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    return serialize_review(review)
+
+
+@app.patch(
+    "/api/v1/reviews/{review_id}/draft",
+    response_model=ReviewResponse,
+    dependencies=[Depends(require_auth)],
+)
+def patch_review(
+    review_id: str,
+    payload: ReviewPatch,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+):
+    review = db.get(Review, review_id)
+    if not review or review.status != "draft":
+        raise HTTPException(status_code=409, detail="只能修改待确认的检视")
+    values = payload.model_dump(exclude_unset=True)
+    if name := values.pop("customer_name", None):
+        review.customer.name = name
+    mapping = {
+        "summary": "summary_json",
+        "policies": "policies_json",
+        "schedules": "schedules_json",
+        "issues": "issues_json",
+    }
+    for source, target in mapping.items():
+        if source in values:
+            setattr(review, target, values[source])
+    db.add(AuditEvent(event_type="review.draft.updated", actor=actor, entity_id=review.id))
+    db.commit()
+    db.refresh(review)
+    return serialize_review(review)
+
+
+@app.post(
+    "/api/v1/reviews/{review_id}/issues/{issue_index}/resolve",
+    response_model=ReviewResponse,
+    dependencies=[Depends(require_auth)],
+)
+def resolve_review_issue(
+    review_id: str,
+    issue_index: int,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+):
+    review = db.get(Review, review_id)
+    if not review or review.status != "draft":
+        raise HTTPException(status_code=409, detail="只能处理待确认检视的问题")
+    issues = list(review.issues_json)
+    if issue_index < 0 or issue_index >= len(issues):
+        raise HTTPException(status_code=404, detail="问题不存在")
+    issues[issue_index] = {**issues[issue_index], "resolved": True, "resolved_by": actor}
+    review.issues_json = issues
+    db.add(
+        AuditEvent(
+            event_type="review.issue.resolved",
+            actor=actor,
+            entity_id=review.id,
+            payload_json={"issue_index": issue_index, "code": issues[issue_index].get("code")},
+        )
+    )
+    db.commit()
+    db.refresh(review)
+    return serialize_review(review)
+
+
+@app.post(
+    "/api/v1/reviews/{review_id}/confirm",
+    response_model=ReviewResponse,
+    dependencies=[Depends(require_auth)],
+)
+def confirm_review(review_id: str, actor: AuthActor, db: Session = Depends(get_db)):
+    review = db.get(Review, review_id)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    if any(
+        item.get("severity") != "info" and not item.get("resolved") for item in review.issues_json
+    ):
+        raise HTTPException(status_code=409, detail="仍有问题未确认，不能发布")
+    review.status = "confirmed"
+    review.snapshot_id = review.snapshot_id or str(uuid4())
+    db.add(
+        AuditEvent(
+            event_type="review.snapshot.confirmed",
+            actor=actor,
+            entity_id=review.id,
+            payload_json={"snapshot_id": review.snapshot_id},
+        )
+    )
+    db.commit()
+    db.refresh(review)
+    return serialize_review(review)
+
+
+def _get_ai_session(db: Session, session_id: str) -> AISession:
+    session = db.get(AISession, session_id)
+    if not session:
+        raise HTTPException(status_code=404, detail="AI 解读不存在")
+    return session
+
+
+def _require_ai_grant(db: Session, actor: str, config: Settings) -> AIAccessGrant:
+    grant = active_grant(db, actor, "analysis", config)
+    if not grant:
+        raise HTTPException(status_code=403, detail="请先使用有效授权 Key 开通 AI 解读")
+    return grant
+
+
+@app.get(
+    "/api/v1/reviews/{review_id}/ai-analysis",
+    response_model=AIAnalysisResponse | None,
+    dependencies=[Depends(require_auth)],
+)
+def get_ai_analysis(review_id: str, db: Session = Depends(get_db)):
+    review = db.get(Review, review_id)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    session = (
+        db.query(AISession)
+        .filter_by(review_id=review.id, snapshot_id=review.snapshot_id)
+        .order_by(AISession.created_at.desc())
+        .first()
+    )
+    return serialize_session(session) if session else None
+
+
+@app.post(
+    "/api/v1/reviews/{review_id}/ai-analysis",
+    response_model=AIAnalysisResponse,
+    dependencies=[Depends(require_auth)],
+)
+def create_ai_analysis(
+    review_id: str,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    review = db.get(Review, review_id)
+    if not review or review.status != "confirmed" or not review.snapshot_id:
+        raise HTTPException(status_code=409, detail="请先完成人工校验并确认审核快照")
+    _require_ai_grant(db, actor, config)
+    try:
+        session = generate_analysis(db, review, actor, config)
+    except ModelGatewayError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    db.add(
+        AuditEvent(
+            event_type="ai.analysis.generated",
+            actor=actor,
+            entity_id=review.id,
+            payload_json={
+                "session_id": session.id,
+                "snapshot_id": review.snapshot_id,
+                "model": session.model,
+                "reasoning_effort": session.reasoning_effort,
+            },
+        )
+    )
+    db.commit()
+    db.refresh(session)
+    return serialize_session(session)
+
+
+@app.patch(
+    "/api/v1/ai-sessions/{session_id}/draft",
+    response_model=AIAnalysisResponse,
+    dependencies=[Depends(require_auth)],
+)
+def edit_ai_analysis(
+    session_id: str,
+    payload: AIAnswer,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    _require_ai_grant(db, actor, config)
+    session = _get_ai_session(db, session_id)
+    review = db.get(Review, session.review_id)
+    if not review or session.snapshot_id != review.snapshot_id:
+        raise HTTPException(status_code=409, detail="该 AI 草稿不属于当前审核快照")
+    update_session_answer(session, payload, actor)
+    db.add(
+        AuditEvent(
+            event_type="ai.analysis.edited",
+            actor=actor,
+            entity_id=review.id,
+            payload_json={"session_id": session.id},
+        )
+    )
+    db.commit()
+    db.refresh(session)
+    return serialize_session(session)
+
+
+@app.post(
+    "/api/v1/ai-sessions/{session_id}/approve",
+    response_model=AIAnalysisResponse,
+    dependencies=[Depends(require_auth)],
+)
+def approve_ai_analysis(
+    session_id: str,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    _require_ai_grant(db, actor, config)
+    session = _get_ai_session(db, session_id)
+    review = db.get(Review, session.review_id)
+    if not review or review.status != "confirmed" or session.snapshot_id != review.snapshot_id:
+        raise HTTPException(status_code=409, detail="只能确认当前已发布审核快照的 AI 解读")
+    session_answer(session)
+    for other in db.query(AISession).filter_by(review_id=review.id).all():
+        if other.id != session.id:
+            other.approved = False
+            other.approved_by = None
+            other.approved_at = None
+    session.approved = True
+    session.approved_by = actor
+    session.approved_at = datetime.now(UTC)
+    session.updated_at = session.approved_at
+    db.add(
+        AuditEvent(
+            event_type="ai.analysis.approved",
+            actor=actor,
+            entity_id=review.id,
+            payload_json={
+                "session_id": session.id,
+                "snapshot_id": review.snapshot_id,
+                "model": session.model,
+            },
+        )
+    )
+    db.commit()
+    db.refresh(session)
+    return serialize_session(session)
+
+
+@app.post(
+    "/api/v1/reviews/{review_id}/exports",
+    dependencies=[Depends(require_auth)],
+)
+def export_review(
+    review_id: str,
+    payload: ExportRequest,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+):
+    review = db.get(Review, review_id)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    if review.status != "confirmed":
+        raise HTTPException(status_code=409, detail="请先完成人工确认再导出")
+    profile = db.get(AgentProfile, 1)
+    if payload.format == "pdf":
+        content = render_pdf(review, profile, payload.password)
+        media_type, suffix = "application/pdf", "pdf"
+    elif payload.format == "png":
+        content = render_long_png(review, profile)
+        media_type, suffix = "image/png", "png"
+    else:
+        if not payload.password:
+            raise HTTPException(status_code=400, detail="离线 HTML 必须设置至少 6 位密码")
+        try:
+            content = render_encrypted_html(review, profile, payload.password)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        media_type, suffix = "text/html; charset=utf-8", "html"
+    db.add(
+        AuditEvent(
+            event_type="review.report.generated",
+            actor=actor,
+            entity_id=review.id,
+            payload_json={"format": payload.format, "password_protected": bool(payload.password)},
+        )
+    )
+    db.commit()
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={"Content-Disposition": f'attachment; filename="policy-review.{suffix}"'},
+    )
+
+
+@app.get(
+    "/api/v1/customers",
+    response_model=list[CustomerResponse],
+    dependencies=[Depends(require_auth)],
+)
+def list_customers(db: Session = Depends(get_db)):
+    return db.query(Customer).order_by(Customer.created_at.desc()).all()
+
+
+@app.delete("/api/v1/customers/{customer_id}", dependencies=[Depends(require_auth)])
+def delete_customer(customer_id: str, actor: AuthActor, db: Session = Depends(get_db)):
+    customer = db.get(Customer, customer_id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="客户不存在")
+    reviews = db.query(Review).filter_by(customer_id=customer.id).all()
+    review_ids = [review.id for review in reviews]
+    links = db.query(IntegrationLink).filter_by(customer_id=customer.id).all()
+    attempts = (
+        db.query(SyncAttempt).filter(SyncAttempt.review_id.in_(review_ids)).all()
+        if review_ids
+        else []
+    )
+    db.add(
+        AuditEvent(
+            event_type="review.customer.deleted",
+            actor=actor,
+            entity_id=customer.id,
+            payload_json={
+                "external_customer_ids": [link.external_customer_id for link in links],
+                "external_review_ids": [
+                    attempt.external_review_id for attempt in attempts if attempt.external_review_id
+                ],
+                "integration_action": "withdraw_or_delete_pending" if links else "none",
+            },
+        )
+    )
+    db.delete(customer)
+    db.commit()
+    return {"ok": True}
+
+
+@app.get("/api/v1/agent-profile", dependencies=[Depends(require_auth)])
+def get_agent_profile(db: Session = Depends(get_db)):
+    profile = db.get(AgentProfile, 1)
+    if not profile:
+        profile = AgentProfile(id=1)
+        db.add(profile)
+        db.commit()
+        db.refresh(profile)
+    return profile
+
+
+@app.put("/api/v1/agent-profile", dependencies=[Depends(require_auth)])
+def update_agent_profile(
+    payload: AgentProfileUpdate, actor: AuthActor, db: Session = Depends(get_db)
+):
+    profile = db.get(AgentProfile, 1) or AgentProfile(id=1)
+    for key, value in payload.model_dump().items():
+        setattr(profile, key, value)
+    db.add(profile)
+    db.add(AuditEvent(event_type="agent.profile.updated", actor=actor, entity_id="1"))
+    db.commit()
+    db.refresh(profile)
+    return profile
+
+
+def _connector(config: Settings):
+    try:
+        return get_connector(config)
+    except IntegrationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+
+def _refresh_external_sync_status(
+    attempt: SyncAttempt | None, config: Settings, db: Session
+) -> None:
+    if not attempt or not attempt.external_review_id or attempt.status != "synced":
+        return
+    try:
+        external_status = get_connector(config).get_sync_status(attempt.external_review_id)
+    except IntegrationUnavailable:
+        return
+    if external_status in {"synced", "withdrawn", "needs_attention"}:
+        attempt.status = external_status
+        db.commit()
+
+
+@app.get(
+    "/api/v1/integrations/reviews/{review_id}/link",
+    dependencies=[Depends(require_auth)],
+)
+def review_customer_link(
+    review_id: str,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    review = db.get(Review, review_id)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    link = db.query(IntegrationLink).filter_by(customer_id=review.customer_id).one_or_none()
+    attempt = db.query(SyncAttempt).filter_by(review_id=review.id).one_or_none()
+    _refresh_external_sync_status(attempt, config, db)
+    return {
+        "enabled": config.integration_enabled,
+        "linked": bool(link),
+        "externalCustomerId": link.external_customer_id if link else None,
+        "confirmedBy": link.confirmed_by if link else None,
+        "confirmedAt": link.confirmed_at if link else None,
+        "sync": _sync_response(attempt) if attempt else None,
+    }
+
+
+@app.get(
+    "/api/v1/integrations/customer-candidates",
+    dependencies=[Depends(require_auth)],
+)
+def integration_customer_candidates(
+    name: str = Query(min_length=1, max_length=120),
+    phone_suffix: str | None = Query(default=None, min_length=4, max_length=4),
+    birth_date: str | None = None,
+    id_suffix: str | None = Query(default=None, min_length=4, max_length=4),
+    config: Settings = Depends(get_settings),
+):
+    query = CustomerQuery(name, phone_suffix, birth_date, id_suffix)
+    try:
+        candidates = _connector(config).search_candidates(query)
+    except IntegrationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    return [
+        {"candidate": asdict(item["candidate"]), "evidence": item["evidence"]}
+        for item in rank_candidates(query, candidates)
+    ]
+
+
+@app.post(
+    "/api/v1/integrations/customer-links",
+    dependencies=[Depends(require_auth)],
+)
+def create_customer_link(
+    payload: CustomerLinkCreate,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    customer = db.get(Customer, payload.customer_id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="本地客户不存在")
+    try:
+        candidate = _connector(config).get_customer(payload.external_customer_id)
+    except IntegrationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    existing = (
+        db.query(IntegrationLink)
+        .filter_by(
+            source_system=payload.source_system,
+            external_customer_id=candidate.external_customer_id,
+        )
+        .one_or_none()
+    )
+    if existing and existing.customer_id != customer.id:
+        raise HTTPException(status_code=409, detail="该 Hermes 客户已关联其他本地客户")
+    link = existing or IntegrationLink(
+        customer_id=customer.id,
+        source_system=payload.source_system,
+        external_customer_id=candidate.external_customer_id,
+        confirmed_by=actor,
+    )
+    customer.external_customer_id = candidate.external_customer_id
+    customer.source_system = payload.source_system
+    db.add(link)
+    db.add(
+        AuditEvent(
+            event_type="integration.customer.linked",
+            actor=actor,
+            entity_id=customer.id,
+            payload_json={"external_customer_id": candidate.external_customer_id},
+        )
+    )
+    db.commit()
+    return {"id": link.id, "customer_id": customer.id, "candidate": asdict(candidate)}
+
+
+def _sync_response(attempt: SyncAttempt) -> dict:
+    return {
+        "review_id": attempt.review_id,
+        "idempotency_key": attempt.idempotency_key,
+        "status": attempt.status,
+        "external_review_id": attempt.external_review_id,
+        "retries": attempt.retries,
+        "error_code": attempt.error_code,
+    }
+
+
+@app.post(
+    "/api/v1/integrations/reviews/{review_id}/sync",
+    dependencies=[Depends(require_auth)],
+)
+def sync_review(
+    review_id: str,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    review = db.get(Review, review_id)
+    if not review or review.status != "confirmed" or not review.snapshot_id:
+        raise HTTPException(status_code=409, detail="只有已人工确认的审核快照才能同步")
+    link = db.query(IntegrationLink).filter_by(customer_id=review.customer_id).one_or_none()
+    if not link:
+        raise HTTPException(status_code=409, detail="请先由营销员确认 Hermes 客户关联")
+    attempt = db.query(SyncAttempt).filter_by(idempotency_key=review.snapshot_id).one_or_none()
+    if attempt and attempt.status == "synced":
+        return _sync_response(attempt)
+    attempt = attempt or SyncAttempt(
+        review_id=review.id,
+        idempotency_key=review.snapshot_id,
+        status="pending",
+    )
+    attempt.status = "syncing"
+    attempt.error_code = None
+    db.add(attempt)
+    db.commit()
+    try:
+        external_id = _connector(config).append_review(
+            link.external_customer_id,
+            {
+                "reviewSnapshotId": review.snapshot_id,
+                "reviewedBy": actor,
+                "source": "policy-review",
+                "review": crm_review_payload(review, str(actor)),
+            },
+            review.snapshot_id,
+        )
+    except IntegrationUnavailable as exc:
+        attempt.status = "needs_attention"
+        attempt.retries += 1
+        attempt.error_code = "CONNECTOR_UNAVAILABLE"
+        db.commit()
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    attempt.status = "synced"
+    attempt.external_review_id = external_id
+    review.external_review_id = external_id
+    db.add(
+        AuditEvent(
+            event_type="integration.review.synced",
+            actor=actor,
+            entity_id=review.id,
+            payload_json={"external_review_id": external_id},
+        )
+    )
+    db.commit()
+    return _sync_response(attempt)
+
+
+@app.get(
+    "/api/v1/integrations/reviews/{review_id}/status",
+    dependencies=[Depends(require_auth)],
+)
+def review_sync_status(
+    review_id: str,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    attempt = db.query(SyncAttempt).filter_by(review_id=review_id).one_or_none()
+    if not attempt:
+        raise HTTPException(status_code=404, detail="尚无同步记录")
+    _refresh_external_sync_status(attempt, config, db)
+    return _sync_response(attempt)
+
+
+@app.delete(
+    "/api/v1/integrations/reviews/{review_id}/sync",
+    dependencies=[Depends(require_auth)],
+)
+def withdraw_review_sync(
+    review_id: str,
+    actor: AuthActor,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    attempt = db.query(SyncAttempt).filter_by(review_id=review_id).one_or_none()
+    if not attempt or not attempt.external_review_id:
+        raise HTTPException(status_code=404, detail="没有可撤回的同步记录")
+    try:
+        _connector(config).withdraw_review(attempt.external_review_id)
+    except IntegrationUnavailable as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+    attempt.status = "withdrawn"
+    db.add(
+        AuditEvent(
+            event_type="integration.review.withdrawn",
+            actor=actor,
+            entity_id=review_id,
+            payload_json={"external_review_id": attempt.external_review_id},
+        )
+    )
+    db.commit()
+    return _sync_response(attempt)

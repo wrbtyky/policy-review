@@ -1,0 +1,15 @@
+.env
+.venv/
+.uv-cache/
+.npm-cache/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+data/
+tmp/
+output/
+apps/web/node_modules/
+apps/web/dist/
+*.log

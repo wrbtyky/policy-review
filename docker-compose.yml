@@ -1,0 +1,142 @@
+name: policy-review
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: policy_review
+      POSTGRES_USER: policy_review
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}"
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U policy_review -d policy_review"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - redis-data:/data
+
+  migrate:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: "no"
+    command: ["alembic", "upgrade", "head"]
+    env_file: .env.production
+    environment:
+      APP_DATABASE_URL: "postgresql+psycopg://policy_review:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres/policy_review"
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  api:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    env_file: .env.production
+    environment:
+      APP_DATABASE_URL: "postgresql+psycopg://policy_review:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres/policy_review"
+      APP_TEMP_DIR: /app/tmp/uploads
+      APP_OUTPUT_DIR: /app/output
+    tmpfs:
+      - /app/tmp:size=536870912,mode=0700
+      - /app/output:size=268435456,mode=0700
+    extra_hosts:
+      - "host.docker.internal:host-gateway"
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+      redis:
+        condition: service_started
+
+  worker:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    command: ["python", "-m", "app.worker"]
+    env_file: .env.production
+    environment:
+      APP_DATABASE_URL: "postgresql+psycopg://policy_review:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres/policy_review"
+      APP_TEMP_DIR: /app/tmp/uploads
+      APP_OUTPUT_DIR: /app/output
+    tmpfs:
+      - /app/tmp:size=67108864,mode=0700
+      - /app/output:size=67108864,mode=0700
+    depends_on:
+      migrate:
+        condition: service_completed_successfully
+
+  hermes-crm-bridge:
+    build:
+      context: .
+      dockerfile: Dockerfile.api
+    restart: unless-stopped
+    command:
+      - uvicorn
+      - app.crm_bridge:app
+      - --host
+      - "${HERMES_BRIDGE_BIND_HOST:-172.17.0.1}"
+      - --port
+      - "8788"
+    network_mode: host
+    environment:
+      PYTHONDONTWRITEBYTECODE: "1"
+      HERMES_CUSTOMERS_DIR: /data/hermes-customers
+      HERMES_CRM_SERVICE_TOKEN: "${HERMES_CRM_SERVICE_TOKEN:-}"
+      HERMES_BRIDGE_BIND_HOST: "${HERMES_BRIDGE_BIND_HOST:-172.17.0.1}"
+      NOWLEDGE_MEM_BASE_URL: "${NOWLEDGE_MEM_BASE_URL:-http://127.0.0.1:14242}"
+      NOWLEDGE_MEM_TIMEOUT_SECONDS: "${NOWLEDGE_MEM_TIMEOUT_SECONDS:-8}"
+      NOWLEDGE_MEM_VERIFY_DELAY_SECONDS: "${NOWLEDGE_MEM_VERIFY_DELAY_SECONDS:-15}"
+    volumes:
+      - "${HERMES_CUSTOMERS_HOST_DIR:-/home/ubuntu/hermes-workspaces/customers}:/data/hermes-customers"
+    user: "${HERMES_BRIDGE_UID:-1000}:${HERMES_BRIDGE_GID:-1000}"
+    read_only: true
+    tmpfs:
+      - /tmp:size=16777216,mode=0700
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          python -c "import os,urllib.request;
+          print(urllib.request.urlopen('http://'+os.environ['HERMES_BRIDGE_BIND_HOST']+':8788/health',timeout=5).read().decode())"
+      interval: 10s
+      timeout: 6s
+      retries: 12
+
+  web:
+    build: ./apps/web
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    env_file: .env.production
+    ports:
+      - "${APP_HTTP_BIND:-80}:80"
+      - "443:443"
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - api
+      - web
+
+volumes:
+  postgres-data:
+  redis-data:
+  caddy-data:
+  caddy-config:

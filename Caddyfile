@@ -1,0 +1,24 @@
+{$APP_DOMAIN} {
+  encode zstd gzip
+  # 服务器公网 80 已由 acli/Hermes 管理，只通过公网 443 的 TLS-ALPN 申请证书。
+  tls {
+    issuer acme {
+      disable_http_challenge
+    }
+  }
+  header {
+    Strict-Transport-Security "max-age=31536000; includeSubDomains"
+    X-Content-Type-Options "nosniff"
+    Referrer-Policy "no-referrer"
+    X-Frame-Options "DENY"
+    Permissions-Policy "camera=(), microphone=(), geolocation=()"
+  }
+
+  handle /api/* {
+    reverse_proxy api:8000
+  }
+
+  handle {
+    reverse_proxy web:80
+  }
+}
