@@ -35,7 +35,7 @@ const money = (value: number) => new Intl.NumberFormat("zh-CN", {
 
 const STATUS_LABELS: Record<string, string> = {
   pending: "待处理", syncing: "同步中", synced: "已同步", needs_attention: "需处理",
-  withdrawn: "已撤回", not_started: "未开始", disabled: "未启用", deleting: "删除中",
+  withdrawn: "已撤回", not_started: "未开始", not_requested: "未请求", disabled: "未启用", deleting: "删除中",
   completed: "已完成", failed: "失败", unknown: "待获取",
 };
 const statusLabel = (value?: string | null) => STATUS_LABELS[value || "unknown"] || value || "待获取";
@@ -74,17 +74,27 @@ export default function App() {
   const [aiCurrentPassword, setAiCurrentPassword] = useState("");
   const [aiBusy, setAiBusy] = useState(false);
   const [hermesStatus, setHermesStatus] = useState<HermesLinkStatus | null>(null);
+  const [hermesLoading, setHermesLoading] = useState(false);
+  const [hermesLoadError, setHermesLoadError] = useState<string | null>(null);
   const [hermesCandidates, setHermesCandidates] = useState<CandidateMatch[]>([]);
   const [hermesBusy, setHermesBusy] = useState(false);
   const [policySaving, setPolicySaving] = useState(false);
   const pollController = useRef<AbortController | null>(null);
   const deletionController = useRef<AbortController | null>(null);
+  const activeReviewId = useRef<string | null>(null);
+  activeReviewId.current = active?.id || null;
 
   function resetAuthenticatedState() {
     pollController.current?.abort();
     deletionController.current?.abort();
     setPasswords({}); setExportPassword(""); setAiCurrentPassword(""); setAiKey("");
     setAuthenticated(false); setReviews([]); setActive(null); setBusy(false); setExporting(null);
+  }
+
+  function cancelProcessing() {
+    if (!pollController.current) return;
+    pollController.current.abort();
+    setMessage("已停止在本页面等待；服务器会在任务完成或超时后自动清理原 PDF");
   }
 
   async function refresh(preferredId?: string) {
@@ -122,8 +132,9 @@ export default function App() {
   }, []);
   useEffect(() => { setCustomerName(active?.customer_name || ""); }, [active?.id]);
   useEffect(() => {
-    setAiAnalysis(null); setHermesCandidates([]);
-    if (!active?.id) return;
+    setAiAnalysis(null); setHermesCandidates([]); setHermesStatus(null); setHermesLoadError(null);
+    if (!active?.id) { setHermesLoading(false); return; }
+    setHermesLoading(true);
     void loadAI(active.id);
     void loadHermesStatus(active.id);
   }, [active?.id]);
@@ -134,8 +145,11 @@ export default function App() {
         api<AIStatus>("/api/v1/ai/status"),
         api<AIAnalysis | null>(`/api/v1/reviews/${reviewId}/ai-analysis`),
       ]);
+      if (activeReviewId.current !== reviewId) return;
       setAiStatus(status); setAiAnalysis(analysis);
-    } catch { setAiStatus(null); setAiAnalysis(null); }
+    } catch {
+      if (activeReviewId.current === reviewId) { setAiStatus(null); setAiAnalysis(null); }
+    }
   }
 
   async function activateAI(event: FormEvent) {
@@ -187,9 +201,23 @@ export default function App() {
     setAiAnalysis({...aiAnalysis, approved: false, draft: {...aiAnalysis.draft, claims}});
   }
 
-  async function loadHermesStatus(reviewId: string) {
-    try { setHermesStatus(await api<HermesLinkStatus>(`/api/v1/integrations/reviews/${reviewId}/link`)); }
-    catch { setHermesStatus(null); }
+  async function loadHermesStatus(reviewId: string, throwOnError = false) {
+    try {
+      const status = await api<HermesLinkStatus>(`/api/v1/integrations/reviews/${reviewId}/link`);
+      if (activeReviewId.current !== reviewId) return null;
+      setHermesStatus(status);
+      setHermesLoadError(null);
+      return status;
+    } catch (error) {
+      if (activeReviewId.current === reviewId) {
+        setHermesStatus(null);
+        setHermesLoadError((error as Error).message || "Hermes 状态读取失败");
+      }
+      if (throwOnError) throw error;
+      return null;
+    } finally {
+      if (activeReviewId.current === reviewId) setHermesLoading(false);
+    }
   }
 
   async function searchHermes() {
@@ -202,7 +230,7 @@ export default function App() {
           body: JSON.stringify({name: active.customer_name}),
         });
       } catch (error) {
-        if (!(error instanceof ApiError) || ![404, 405, 422].includes(error.status)) throw error;
+        if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
         // 兼容一个发布周期的 v0.5.x GET 接口；新版本不会把姓名写进 URL/访问日志。
         rows = await api<CandidateMatch[]>(`/api/v1/integrations/customer-candidates?name=${encodeURIComponent(active.customer_name)}`);
       }
@@ -219,7 +247,7 @@ export default function App() {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({customer_id: active.customer_id, external_customer_id: candidate.candidate.external_customer_id, source_system: "hermes"}),
       });
-      setHermesCandidates([]); await loadHermesStatus(active.id);
+      setHermesCandidates([]); await loadHermesStatus(active.id, true);
       setMessage("已人工确认并关联 Hermes 客户；尚未写入检视结果");
     } catch (error) { setMessage((error as Error).message); }
     finally { setHermesBusy(false); }
@@ -229,7 +257,16 @@ export default function App() {
     if (!active) return; setHermesBusy(true);
     try {
       await api(`/api/v1/integrations/reviews/${active.id}/sync`, {method: "POST"});
-      await loadHermesStatus(active.id); setMessage("检视结果已追加到选定的 Hermes 客户资料");
+      await loadHermesStatus(active.id, true); setMessage("检视结果已追加到选定的 Hermes 客户资料");
+    } catch (error) { setMessage((error as Error).message); }
+    finally { setHermesBusy(false); }
+  }
+
+  async function refreshHermesStatus() {
+    if (!active) return; setHermesBusy(true);
+    try {
+      await loadHermesStatus(active.id, true);
+      setMessage("Hermes 客户文件、Nowledge Mem 与撤回状态已刷新");
     } catch (error) { setMessage((error as Error).message); }
     finally { setHermesBusy(false); }
   }
@@ -239,7 +276,7 @@ export default function App() {
     setHermesBusy(true);
     try {
       await api(`/api/v1/integrations/reviews/${active.id}/sync`, {method: "DELETE"});
-      await loadHermesStatus(active.id); setMessage("Hermes 检视资料已撤回");
+      await loadHermesStatus(active.id, true); setMessage("Hermes 检视资料已撤回");
     } catch (error) { setMessage((error as Error).message); }
     finally { setHermesBusy(false); }
   }
@@ -249,7 +286,7 @@ export default function App() {
     setHermesBusy(true);
     try {
       await api(`/api/v1/integrations/customer-links/${active.customer_id}`, {method: "DELETE"});
-      setHermesCandidates([]); await loadHermesStatus(active.id);
+      setHermesCandidates([]); await loadHermesStatus(active.id, true);
       setMessage("客户关联已解除，请重新搜索并人工选择");
     } catch (error) { setMessage((error as Error).message); }
     finally { setHermesBusy(false); }
@@ -286,23 +323,24 @@ export default function App() {
   async function upload(event: FormEvent) {
     event.preventDefault();
     if (!consentAccepted || !files.length) return;
+    pollController.current?.abort();
+    const controller = new AbortController();
+    pollController.current = controller;
     setBusy(true);
     try {
       const form = new FormData();
       files.forEach((file) => form.append("files", file));
       const job = await api<{id: string; files: Array<{id: string}>}>("/api/v1/review-jobs", {
         method: "POST", headers: {"X-Policy-Review-Consent": CONSENT_VERSION}, body: form,
+        signal: controller.signal,
       });
       const passwordMap = Object.fromEntries(job.files.map((file, index) => [file.id, passwords[index] || ""]));
       await api(`/api/v1/review-jobs/${job.id}/unlock`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ passwords: passwordMap }),
+        body: JSON.stringify({ passwords: passwordMap }), signal: controller.signal,
       });
       setPasswords({});
       setMessage("正在解析，原 PDF 完成后会自动删除…");
-      pollController.current?.abort();
-      const controller = new AbortController();
-      pollController.current = controller;
       const state = await pollReviewJob(job.id, controller.signal, (next) => {
         setMessage(`${next.message} · ${next.progress}%`);
       });
@@ -320,7 +358,7 @@ export default function App() {
     } finally {
       setPasswords({});
       setBusy(false);
-      pollController.current = null;
+      if (pollController.current === controller) pollController.current = null;
     }
   }
 
@@ -331,8 +369,8 @@ export default function App() {
       const updated = await api<Review>(`/api/v1/reviews/${active.id}/draft`, {
         method: "PATCH", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
-          schemaVersion: active.schemaVersion || active.schema_version || "policy-review/v1",
-          revision: active.revision ?? 0,
+          schema_version: active.schema_version ?? active.schemaVersion ?? 1,
+          revision: active.revision,
           policies,
         }),
       });
@@ -352,8 +390,8 @@ export default function App() {
         method: "PATCH", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           customer_name: customerName.trim(),
-          schemaVersion: active.schemaVersion || active.schema_version || "policy-review/v1",
-          revision: active.revision ?? 0,
+          schema_version: active.schema_version ?? active.schemaVersion ?? 1,
+          revision: active.revision,
         }),
       });
       setActive(updated); await refresh(updated.id); setMessage("客户姓名已保存");
@@ -478,10 +516,12 @@ export default function App() {
   }
 
   async function signOut() {
-    await api("/api/v1/auth/logout", {method: "POST"});
-    window.sessionStorage.removeItem("policy-review-consent");
-    setConsentAccepted(false); setConsents({});
-    setAuthenticated(false); setReviews([]); setActive(null);
+    try { await api("/api/v1/auth/logout", {method: "POST"}); }
+    finally {
+      window.sessionStorage.removeItem("policy-review-consent");
+      setConsentAccepted(false); setConsents({});
+      resetAuthenticatedState();
+    }
   }
 
   async function acceptConsent(event: FormEvent) {
@@ -526,13 +566,14 @@ export default function App() {
         <label>选择加密 PDF<input type="file" accept="application/pdf" multiple onChange={(event) => setFiles(Array.from(event.target.files || []))} /></label>
         {files.map((file, index) => <label key={`${file.name}-${index}`}>{file.name}<input type="password" value={passwords[index] || ""} onChange={(event) => setPasswords({...passwords, [index]: event.target.value})} placeholder="密码只在本次任务内存中使用" /></label>)}
         <button disabled={busy || !files.length}>{busy ? "正在处理" : "开始检视"}</button>
+        {busy && <button className="cancel-processing" type="button" onClick={cancelProcessing}>停止等待</button>}
       </form>
     </section>
     <section className="workspace">
       <aside><h3>最近检视</h3>{reviews.length === 0 && <p className="muted">还没有报告</p>}{reviews.map((review) => <button className={active?.id === review.id ? "selected" : ""} onClick={() => setActive(review)} key={review.id}><b>{review.customer_name}</b><span>{review.summary.policy_count || 0} 张保单</span></button>)}</aside>
       <article>
         {!active ? <div className="empty"><span>01</span><h3>从原始 PDF 开始</h3><p>金额和日期由确定性解析器负责，AI 永远不是事实源。</p></div> : <>
-          <div className="report-head"><div><span className="eyebrow">保障全景</span><h2>{active.customer_name}</h2></div><span className={`status ${active.status}`}>{active.status === "confirmed" ? "已确认" : "待校验"}</span></div>
+          <div className="report-head"><div><span className="eyebrow">保障全景</span><h2>{active.customer_name}</h2></div><div className="report-head-actions"><span className={`status ${active.status}`}>{active.status === "confirmed" ? "已确认" : "待校验"}</span><button className="delete-customer" disabled={hermesBusy} onClick={deleteCustomer}>删除客户资料</button></div></div>
           <div className="metrics"><div><small>有效保单</small><strong>{active.summary.policy_count}</strong><span>张</span></div><div><small>累计已交</small><strong>{money(active.summary.total_paid)}</strong></div><div><small>现金价值</small><strong>{money(active.summary.cash_value)}</strong></div><div><small>账户价值</small><strong>{money(active.summary.account_value)}</strong></div><div><small>未来一年待交</small><strong>{money(active.summary.next_year_premium)}</strong></div></div>
           {active.status === "draft" && <div className="review-controls"><div><label>确认客户姓名<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} /></label><button onClick={saveCustomerName}>保存姓名</button></div><p>解析结果必须由营销员确认后才能导出。</p></div>}
           {active.status === "draft" && <PolicyEditor review={active} saving={policySaving} onSave={savePolicies} />}
@@ -596,15 +637,20 @@ export default function App() {
 
           <section className="hermes-workbench">
             <div className="workbench-heading"><span>HERMES 客户资料</span><h3>关联并追加客户保单检视</h3><p>姓名只用于搜索候选人；同名时必须人工核对后选择。确认后会在对应客户文件夹生成“保单检视.md”，并更新 Nowledge Mem，且不写入 AI 解读。</p></div>
-            {!hermesStatus?.enabled && <div className="feature-notice"><b>Hermes 客户资料连接器尚未启用</b><p>启用后可搜索客户，并把已审核保单资料追加到对应客户目录。</p></div>}
-            {hermesStatus?.enabled && !hermesStatus.linked && <><button className="search-hermes" disabled={hermesBusy} onClick={searchHermes}>{hermesBusy ? "正在查询…" : `按姓名“${active.customer_name}”查找 Hermes 客户`}</button>{hermesCandidates.length > 1 && <p className="duplicate-warning">发现多个同名或近似候选，请逐项核对后选择，系统不会自动关联。</p>}<div className="candidate-list">{hermesCandidates.map((match) => <article key={match.candidate.external_customer_id}><div><b>{match.candidate.display_name}</b><span>匹配规则：{match.evidence.rule} · 分数 {match.evidence.score}</span></div><p>手机后四位：{match.candidate.phone_suffix || "未提供"} · 出生日期：{match.candidate.birth_date || "未提供"} · 证件后四位：{match.candidate.id_suffix || "未提供"}</p><button disabled={hermesBusy} onClick={() => linkHermes(match)}>确认是此客户</button></article>)}</div></>}
+            {hermesLoading && <div className="feature-notice"><b>正在读取 Hermes 客户状态…</b></div>}
+            {!hermesLoading && hermesLoadError && <div className="feature-notice integration-error"><b>Hermes 状态暂时无法读取</b><p>{hermesLoadError}</p><button disabled={hermesBusy} onClick={refreshHermesStatus}>重新读取</button></div>}
+            {!hermesLoading && !hermesLoadError && !hermesStatus?.enabled && <div className="feature-notice"><b>Hermes 客户资料连接器尚未启用</b><p>启用后可搜索客户，并把已审核保单资料追加到对应客户目录。</p></div>}
+            {!hermesLoading && !hermesLoadError && hermesStatus?.enabled && !hermesStatus.linked && <><button className="search-hermes" disabled={hermesBusy} onClick={searchHermes}>{hermesBusy ? "正在查询…" : `按姓名“${active.customer_name}”查找 Hermes 客户`}</button>{hermesCandidates.length > 1 && <p className="duplicate-warning">发现多个同名或近似候选，请逐项核对后选择，系统不会自动关联。</p>}<div className="candidate-list">{hermesCandidates.map((match) => <article key={match.candidate.external_customer_id}><div><b>{match.candidate.display_name}</b><span>匹配规则：{match.evidence.rule} · 分数 {match.evidence.score}</span></div><p>手机后四位：{match.candidate.phone_suffix || "未提供"} · 出生日期：{match.candidate.birth_date || "未提供"} · 证件后四位：{match.candidate.id_suffix || "未提供"}</p><button disabled={hermesBusy} onClick={() => linkHermes(match)}>确认是此客户</button></article>)}</div></>}
             {hermesStatus?.linked && <div className="hermes-linked-panel">
               <div className="hermes-linked">
                 <div><b>已人工关联 Hermes 客户</b><span>ID：{hermesStatus.externalCustomerId}</span><small>关联人：{hermesStatus.confirmedBy || "当前用户"}</small></div>
                 <button
-                  disabled={hermesBusy || active.status !== "confirmed" || ["pending", "syncing"].includes(hermesStatus.sync?.status || "")}
-                  onClick={syncHermes}
-                >{hermesBusy ? "正在处理…" : hermesStatus.sync?.status === "synced" ? "重新核对同步状态" : "确认并写入客户资料"}</button>
+                  disabled={hermesBusy || active.status !== "confirmed" || (
+                    !hermesStatus.sync?.external_review_id
+                    && ["pending", "syncing"].includes(hermesStatus.sync?.status || "")
+                  )}
+                  onClick={hermesStatus.sync?.external_review_id ? refreshHermesStatus : syncHermes}
+                >{hermesBusy ? "正在处理…" : hermesStatus.sync?.external_review_id ? "刷新同步状态" : "确认并写入客户资料"}</button>
               </div>
               <div className="sync-status-grid" aria-label="Hermes 同步状态">
                 <div><span>客户文件</span><b className={`sync-${syncField(hermesStatus.sync, "fileStatus")}`}>{statusLabel(syncField(hermesStatus.sync, "fileStatus"))}</b></div>
@@ -613,9 +659,13 @@ export default function App() {
               </div>
               {hermesStatus.sync?.error_code && <p className="sync-error">需处理：{hermesStatus.sync.error_code}</p>}
               <div className="hermes-danger-actions">
-                <button disabled={hermesBusy || !hermesStatus.sync?.external_review_id || hermesStatus.sync?.status === "withdrawn"} onClick={withdrawHermes}>撤回本次检视</button>
+                <button disabled={
+                  hermesBusy
+                  || !hermesStatus.sync?.external_review_id
+                  || hermesStatus.sync?.status === "withdrawn"
+                  || ["pending", "syncing"].includes(syncField(hermesStatus.sync, "withdrawalStatus"))
+                } onClick={withdrawHermes}>撤回本次检视</button>
                 <button disabled={hermesBusy} onClick={unlinkHermes}>解除关联并改选客户</button>
-                <button className="danger" disabled={hermesBusy} onClick={deleteCustomer}>删除客户及全部检视</button>
               </div>
             </div>}
           </section>

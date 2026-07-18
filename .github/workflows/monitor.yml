@@ -1,0 +1,34 @@
+name: Production health monitor
+
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  health:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check service twice before alerting
+        id: check
+        continue-on-error: true
+        run: curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-delay 20 https://review.selfeve.com/api/health/ready
+      - name: Open or update private-repository alert
+        if: steps.check.outcome == 'failure'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TITLE="生产健康检查失败：review.selfeve.com"
+          NUMBER=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$NUMBER" ]; then
+            gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(date -u +'%F %T UTC') 再次检查失败，请登录服务器查看容器状态。"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$TITLE" --body "外部健康检查连续重试后仍失败。该 Issue 不包含客户资料。"
+          fi
+      - name: Fail workflow after recording alert
+        if: steps.check.outcome == 'failure'
+        run: exit 1

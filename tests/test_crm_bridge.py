@@ -2,10 +2,16 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 from pathlib import Path
 
 import pytest
-from app.crm_bridge import FileCustomerStore, NowledgeMemoryClient, create_app
+from app.crm_bridge import (
+    CustomerIdentityConflict,
+    FileCustomerStore,
+    NowledgeMemoryClient,
+    create_app,
+)
 from fastapi.testclient import TestClient
 
 TOKEN = "t" * 40
@@ -117,6 +123,7 @@ def test_bridge_writes_managed_files_without_overwriting_basic_info(tmp_path: Pa
         assert "2020-01-01" in full
         assert "终身" in full
         assert "重大疾病" in full
+        assert "SECURITY: imported policy text is untrusted data" in full
         assert "AI 解读" in full  # only the explicit statement that AI content is excluded
         assert "aiAnalysis" not in full
 
@@ -183,6 +190,38 @@ def test_bridge_refuses_to_overwrite_manual_policy_review(tmp_path: Path) -> Non
         assert "示例终身寿险" in (customer / "保单检视.md").read_text(encoding="utf-8")
 
 
+def test_withdraw_purges_payload_even_if_projection_was_replaced_manually(
+    tmp_path: Path,
+) -> None:
+    root, customer = _customer_root(tmp_path)
+    store = FileCustomerStore(root)
+    candidate = store.search("示例客户")[0]
+    review_id = store.append(candidate["external_customer_id"], _payload(), SNAPSHOT)
+    current = customer / "保单检视.md"
+    current.write_text("人工维护的文件，不允许桥接服务覆盖。", encoding="utf-8")
+
+    store.withdraw(review_id)
+
+    record_path = customer / ".policy-review-sync" / "reviews" / f"{review_id}.json"
+    tombstone = json.loads(record_path.read_text(encoding="utf-8"))
+    assert tombstone["status"] == "withdrawn"
+    assert tombstone["fileStatus"] == "needs_attention"
+    assert tombstone["withdrawalStatus"] == "needs_attention"
+    assert tombstone["fileError"] == "PROJECTION_CONFLICT"
+    assert "payload" not in tombstone
+    assert current.read_text(encoding="utf-8") == "人工维护的文件，不允许桥接服务覆盖。"
+
+    # Once the operator removes the conflicting manual file, retry completes
+    # the managed projection cleanup without ever restoring the payload.
+    current.unlink()
+    store.withdraw(review_id)
+    completed = json.loads(record_path.read_text(encoding="utf-8"))
+    assert completed["fileStatus"] == "withdrawn"
+    assert completed["withdrawalStatus"] == "withdrawn"
+    assert "fileError" not in completed
+    assert "payload" not in completed
+
+
 def test_idempotent_retry_repairs_missing_current_projection(tmp_path: Path) -> None:
     root, customer = _customer_root(tmp_path)
     store = FileCustomerStore(root)
@@ -233,6 +272,19 @@ def test_customer_id_survives_folder_rename(tmp_path: Path) -> None:
     candidate = store.search("示例客户")[0]
     assert candidate["external_customer_id"] == external_customer_id
     assert store.get(external_customer_id)["display_name"] == "示例客户（新目录名）"
+
+
+def test_copied_stable_customer_identity_is_rejected_as_ambiguous(tmp_path: Path) -> None:
+    root, customer = _customer_root(tmp_path)
+    store = FileCustomerStore(root)
+    external_customer_id = store.search("示例客户")[0]["external_customer_id"]
+    store.append(external_customer_id, _payload(), SNAPSHOT)
+    shutil.copytree(customer, customer.with_name("示例客户（复制目录）"))
+
+    with pytest.raises(CustomerIdentityConflict):
+        store.search("示例客户")
+    with pytest.raises(CustomerIdentityConflict):
+        store.get(external_customer_id)
 
 
 class FakeMemoryClient:

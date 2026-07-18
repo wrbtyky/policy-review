@@ -106,14 +106,19 @@ export type Review = {
   customer_id: string;
   customer_name: string;
   status: "draft" | "confirmed" | string;
-  schemaVersion?: string;
-  schema_version?: string;
+  // v0.6 API 使用 snake_case；camelCase 只保留给过渡期响应兼容。
+  schemaVersion?: number;
+  schema_version?: number;
   revision?: number;
   summary: ReviewSummary;
   policies: PolicyRecord[];
   schedules: ScheduleRecord[];
   issues: Issue[];
   view: ReviewView;
+  source_count?: number;
+  parser_version?: string;
+  snapshot_id?: string | null;
+  external_review_id?: string | null;
   created_at: string;
   updated_at?: string;
 };

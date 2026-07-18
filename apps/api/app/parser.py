@@ -404,12 +404,19 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
         raise ValueError("至少需要一份报告")
     if len(reports) == 1:
         return reports[0]
-    known_names = {
-        re.sub(r"[\s·•._-]+", "", str(report.summary.get("customer_name") or "")).casefold()
+
+    normalized_names = [
+        re.sub(
+            r"[\s·•._-]+",
+            "",
+            str(report.summary.get("customer_name") or ""),
+        ).casefold()
         for report in reports
-        if report.summary.get("customer_name")
-    }
-    if len(known_names) > 1:
+    ]
+    unknown_names = {"", "待确认", "待确认客户", "未知", "未知客户"}
+    if any(name in unknown_names for name in normalized_names):
+        raise ValueError("多份 PDF 中有报告未识别出可靠客户姓名，不能自动合并")
+    if len(set(normalized_names)) > 1:
         raise ValueError("多份 PDF 的客户姓名不一致，不能合并到同一份保单检视")
     policies: dict[str, dict[str, Any]] = {}
     issues: list[dict[str, Any]] = []

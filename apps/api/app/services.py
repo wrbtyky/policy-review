@@ -12,7 +12,7 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
-from .models import AuditEvent, Customer, DeletionJob, Review, ReviewJob
+from .models import AuditEvent, Customer, DeletionJob, Review, ReviewJob, SyncAttempt
 from .parser import PDFPasswordError, merge_reports, parse_pdf
 from .report_view import build_report_view
 
@@ -60,6 +60,7 @@ def create_review_job(db: Session, uploads: list[UploadFile], settings: Settings
         db.refresh(job)
         return job
     except Exception:
+        db.rollback()
         shutil.rmtree(job_dir, ignore_errors=True)
         raise
 
@@ -243,49 +244,92 @@ def sweep_temp_storage(
     return {"expired_jobs": expired_jobs, "orphan_entries": removed_orphans}
 
 
-async def run_temp_storage_sweeper(settings: Settings) -> None:
-    """Continuously sweep API-local temporary storage from the app lifespan."""
+def _run_temp_storage_sweep_cycle(settings: Settings) -> dict[str, int]:
+    """Run one sweep in a worker thread so filesystem deletion cannot block HTTP."""
     from .db import SessionLocal
 
+    db = SessionLocal()
+    try:
+        return sweep_temp_storage(db, settings)
+    except Exception:
+        db.rollback()
+        raise
+    finally:
+        db.close()
+
+
+async def run_temp_storage_sweeper(settings: Settings) -> None:
+    """Continuously sweep API-local temporary storage from the app lifespan."""
     while True:
-        db = SessionLocal()
         try:
-            result = sweep_temp_storage(db, settings)
+            result = await asyncio.to_thread(_run_temp_storage_sweep_cycle, settings)
             if result["expired_jobs"] or result["orphan_entries"]:
                 LOGGER.info("temporary upload cleanup completed: %s", result)
         except Exception:
-            db.rollback()
             LOGGER.error("temporary upload cleanup cycle failed")
-        finally:
-            db.close()
         await asyncio.sleep(settings.api_sweep_interval_seconds)
 
 
 def cleanup_expired_customer_data(db: Session, settings: Settings) -> dict[str, int]:
-    """Delete customer-derived server data no later than the configured retention window."""
+    """Queue expired customers for the same durable deletion path as manual deletion.
+
+    Retention must not cascade-delete a local customer before connected Hermes/
+    Nowledge copies are withdrawn.  The maintenance worker processes the queued
+    jobs immediately after this function and retries unavailable connectors.
+    """
     cutoff = datetime.now(UTC) - timedelta(days=settings.data_retention_days)
-    pending_deletions = db.query(DeletionJob.customer_id).filter(
+    active_deletions = db.query(DeletionJob.customer_id).filter(
         DeletionJob.status.in_(("pending", "syncing", "needs_attention"))
     )
     customers = (
         db.query(Customer)
-        .filter(Customer.created_at < cutoff, ~Customer.id.in_(pending_deletions))
+        .filter(Customer.created_at < cutoff, ~Customer.id.in_(active_deletions))
         .all()
     )
-    entity_ids: set[str] = set()
-    for customer in customers:
-        entity_ids.add(customer.id)
-        entity_ids.update(review.id for review in customer.reviews)
 
-    linked_audits = 0
-    if entity_ids:
-        linked_audits = (
-            db.query(AuditEvent)
-            .filter(AuditEvent.entity_id.in_(entity_ids))
-            .delete(synchronize_session=False)
-        )
+    queued = 0
     for customer in customers:
-        db.delete(customer)
+        review_ids = [review.id for review in customer.reviews]
+        attempts = (
+            db.query(SyncAttempt).filter(SyncAttempt.review_id.in_(review_ids)).all()
+            if review_ids
+            else []
+        )
+        external_review_ids = {
+            attempt.external_review_id
+            for attempt in attempts
+            if attempt.external_review_id and attempt.status != "withdrawn"
+        }
+        external_review_ids.update(
+            review.external_review_id
+            for review in customer.reviews
+            if review.external_review_id
+        )
+        job = DeletionJob(
+            customer_id=customer.id,
+            requested_by="retention-worker",
+            status="pending",
+            external_review_ids_json=sorted(external_review_ids),
+        )
+        db.add(job)
+        db.flush()
+        db.add(
+            AuditEvent(
+                event_type="review.customer.deletion.requested",
+                actor="retention-worker",
+                entity_id=customer.id,
+                payload_json={
+                    "deletion_job_id": job.id,
+                    "external_copy_count": len(external_review_ids),
+                    "reason": "retention_expired",
+                },
+            )
+        )
+        queued += 1
+
+    # Unlinked historical audit records follow the same public retention promise.
+    # Newly queued events are timestamped after the cutoff and remain available
+    # until the deletion worker replaces customer data with a PII-free tombstone.
     aged_audits = (
         db.query(AuditEvent)
         .filter(AuditEvent.created_at < cutoff)
@@ -293,8 +337,9 @@ def cleanup_expired_customer_data(db: Session, settings: Settings) -> dict[str, 
     )
     db.commit()
     return {
-        "customers": len(customers),
-        "audit_events": linked_audits + aged_audits,
+        "customers": 0,
+        "queued_deletions": queued,
+        "audit_events": aged_audits,
     }
 
 

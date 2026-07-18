@@ -133,7 +133,11 @@ def _report_with_policy(**overrides) -> ParsedReport:
         "confidence": 0.9,
     }
     policy.update(overrides)
-    return ParsedReport(summary={"policy_count": 1}, policies=[policy], schedules=[])
+    return ParsedReport(
+        summary={"policy_count": 1, "customer_name": "示例客户"},
+        policies=[policy],
+        schedules=[],
+    )
 
 
 def test_merge_reports_flags_duplicate_policy_conflict() -> None:
@@ -166,3 +170,26 @@ def test_merge_reports_deduplicates_identical_policy_without_conflict() -> None:
     assert len(merged.policies) == 1
     assert merged.policies[0]["source_pages"] == [5, 8]
     assert not any(item["code"] == "DUPLICATE_POLICY_CONFLICT" for item in merged.issues)
+
+
+def test_merge_reports_rejects_different_customer_names() -> None:
+    first = _report_with_policy()
+    second = _report_with_policy(policy_number="P999**9999")
+    first.summary["customer_name"] = "示例客户"
+    second.summary["customer_name"] = "另一客户"
+
+    with pytest.raises(ValueError, match="客户姓名不一致"):
+        merge_reports([first, second])
+
+
+@pytest.mark.parametrize("unknown_name", [None, "", "待确认客户", "未知客户"])
+def test_merge_reports_rejects_any_report_without_reliable_customer_name(
+    unknown_name: str | None,
+) -> None:
+    first = _report_with_policy()
+    second = _report_with_policy(policy_number="P999**9999")
+    first.summary["customer_name"] = "示例客户"
+    second.summary["customer_name"] = unknown_name
+
+    with pytest.raises(ValueError, match="未识别出可靠客户姓名"):
+        merge_reports([first, second])

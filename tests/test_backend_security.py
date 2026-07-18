@@ -11,7 +11,13 @@ from app.db import Base
 from app.health import readiness_status, record_worker_heartbeat
 from app.models import Customer, Review, ReviewJob
 from app.reports import render_pdf
-from app.services import cleanup_expired_jobs, process_review_job, sweep_temp_storage
+from app.services import (
+    cleanup_expired_jobs,
+    create_review_job,
+    process_review_job,
+    sweep_temp_storage,
+)
+from fastapi import UploadFile
 from pypdf import PdfReader
 from sqlalchemy import create_engine
 from sqlalchemy.orm import Session
@@ -45,6 +51,68 @@ def test_password_pdf_uses_aes_256() -> None:
     assert reader.decrypt("wrong-password") == 0
     assert reader.decrypt("strong-export-password") != 0
     assert len(reader.pages) >= 1
+
+
+def _upload(name: str, content: bytes) -> UploadFile:
+    return UploadFile(BytesIO(content), filename=name, size=len(content))
+
+
+def test_upload_limits_are_enforced_and_partial_files_are_removed(tmp_path) -> None:
+    engine = _engine()
+    settings = replace(
+        get_settings(),
+        temp_dir=tmp_path,
+        max_upload_files=2,
+        max_pdf_bytes=5,
+        max_upload_total_bytes=8,
+    )
+
+    with Session(engine) as db:
+        with pytest.raises(ValueError, match="最多上传"):
+            create_review_job(
+                db,
+                [_upload("1.pdf", b"1"), _upload("2.pdf", b"2"), _upload("3.pdf", b"3")],
+                settings,
+            )
+        with pytest.raises(ValueError, match="单个 PDF"):
+            create_review_job(db, [_upload("large.pdf", b"123456")], settings)
+        with pytest.raises(ValueError, match="总大小"):
+            create_review_job(
+                db,
+                [_upload("first.pdf", b"12345"), _upload("second.pdf", b"12345")],
+                settings,
+            )
+
+        assert db.query(ReviewJob).count() == 0
+        assert list(tmp_path.iterdir()) == []
+
+    engine.dispose()
+
+
+def test_cleanup_refuses_job_directory_outside_managed_root(tmp_path) -> None:
+    engine = _engine()
+    managed_root = tmp_path / "managed"
+    outside = tmp_path / "outside-job"
+    outside.mkdir()
+    private_file = outside / "private.pdf"
+    private_file.write_bytes(b"private")
+    settings = replace(get_settings(), temp_dir=managed_root)
+
+    with Session(engine) as db:
+        job = ReviewJob(
+            id="outside-job",
+            temp_dir=str(outside),
+            files_json=[],
+            expires_at=datetime.now(UTC) - timedelta(seconds=1),
+        )
+        db.add(job)
+        db.commit()
+
+        assert cleanup_expired_jobs(db, settings) == 0
+        assert db.get(ReviewJob, job.id) is not None
+        assert private_file.read_bytes() == b"private"
+
+    engine.dispose()
 
 
 def test_expired_job_row_is_preserved_until_files_are_deleted(tmp_path, monkeypatch) -> None:
@@ -179,5 +247,26 @@ def test_readiness_requires_recent_healthy_worker_heartbeat(tmp_path) -> None:
         payload, ready = readiness_status(db, settings, now=now + timedelta(minutes=4))
         assert ready is False
         assert payload["checks"]["worker"] == "error"
+
+        record_worker_heartbeat(db, healthy=True, now=now + timedelta(minutes=5))
+        payload, ready = readiness_status(db, settings, now=now)
+        assert ready is False
+        assert payload["checks"]["worker"] == "error"
+
+    engine.dispose()
+
+
+def test_production_readiness_requires_alembic_release_revision(tmp_path) -> None:
+    engine = _engine()
+    settings = replace(get_settings(), env="production", temp_dir=tmp_path)
+    now = datetime.now(UTC)
+
+    with Session(engine) as db:
+        record_worker_heartbeat(db, healthy=True, now=now)
+        payload, ready = readiness_status(db, settings, now=now)
+
+        assert ready is False
+        assert payload["checks"]["database"] == "ok"
+        assert payload["checks"]["schema"] == "error"
 
     engine.dispose()

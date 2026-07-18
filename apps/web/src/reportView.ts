@@ -8,7 +8,7 @@ export const CATEGORY_META = [
   {key: "other", label: "其他", description: "暂未归入六大类", color: "#667085"},
 ] as const;
 
-export type PolicyRow = Record<string, any> & {report_category?: string};
+export type PolicyRow = PolicyRecord & {report_category?: string};
 
 export function classifyPolicy(policy: PolicyRow) {
   const text = [policy.category, policy.product_name, policy.main_or_rider].filter(Boolean).join(" ");
@@ -52,3 +52,4 @@ export function buildReportView(policies: PolicyRow[]) {
     matrixCategories: CATEGORY_META.filter((meta) => meta.key !== "other"),
   };
 }
+import type {PolicyRecord} from "./types";

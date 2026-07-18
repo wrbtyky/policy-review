@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-from contextlib import suppress
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
+from importlib.metadata import PackageNotFoundError
+from importlib.metadata import version as package_version
 from uuid import uuid4
 
 from fastapi import (
@@ -63,8 +64,8 @@ from .schemas import (
     AIAnalysisResponse,
     AIAnswer,
     AILicenseActivate,
-    CustomerLinkCreate,
     CustomerCandidateQuery,
+    CustomerLinkCreate,
     CustomerResponse,
     ExportRequest,
     LoginRequest,
@@ -83,6 +84,11 @@ from .services import (
 
 CONSENT_VERSION = "privacy-v2"
 
+try:
+    APP_VERSION = package_version("policy-review")
+except PackageNotFoundError:  # pragma: no cover - only for an unpackaged source tree
+    APP_VERSION = "0.6.0"
+
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
@@ -90,6 +96,7 @@ async def lifespan(_: FastAPI):
     config.validate_for_startup()
     if config.env != "production":
         create_schema()
+    app.state.upload_slots = asyncio.Semaphore(config.max_upload_concurrency)
     sweeper = asyncio.create_task(run_temp_storage_sweeper(config))
     try:
         yield
@@ -101,7 +108,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(
     title="保单检视 API",
-    version="0.5.1",
+    version=APP_VERSION,
     description="基础检视无需 AI；授权后可通过 Hermes 生成并人工确认深度解读。",
     lifespan=lifespan,
 )
@@ -127,7 +134,28 @@ async def security_guard(request: Request, call_next):
     ):
         return JSONResponse(status_code=403, content={"detail": "请求来源不受信任"})
     request_id = request.headers.get("X-Request-ID") or str(uuid4())
-    response = await call_next(request)
+    request.state.request_id = request_id
+    upload_slot = False
+    if request.method == "POST" and request.url.path == "/api/v1/review-jobs":
+        semaphore = getattr(app.state, "upload_slots", None)
+        if semaphore is not None:
+            try:
+                await asyncio.wait_for(semaphore.acquire(), timeout=0.1)
+                upload_slot = True
+            except TimeoutError:
+                response = JSONResponse(
+                    status_code=429,
+                    content={"detail": "上传任务繁忙，请稍后重试"},
+                )
+                response.headers["Retry-After"] = "5"
+                response.headers["X-Request-ID"] = request_id
+                response.headers["Cache-Control"] = "no-store, private"
+                return response
+    try:
+        response = await call_next(request)
+    finally:
+        if upload_slot:
+            semaphore.release()
     response.headers["X-Content-Type-Options"] = "nosniff"
     response.headers["Referrer-Policy"] = "no-referrer"
     response.headers["X-Frame-Options"] = "DENY"
@@ -760,12 +788,16 @@ def delete_customer(customer_id: str, actor: AuthActor, db: Session = Depends(ge
         external_review_ids_json=external_review_ids,
     )
     db.add(job)
+    db.flush()
     db.add(
         AuditEvent(
             event_type="review.customer.deletion.requested",
             actor=actor,
             entity_id=customer.id,
-            payload_json={"deletion_job_id": job.id, "external_copy_count": len(external_review_ids)},
+            payload_json={
+                "deletion_job_id": job.id,
+                "external_copy_count": len(external_review_ids),
+            },
         )
     )
     db.commit()
@@ -819,15 +851,36 @@ def _connector(config: Settings):
 def _refresh_external_sync_status(
     attempt: SyncAttempt | None, config: Settings, db: Session
 ) -> None:
-    if not attempt or not attempt.external_review_id or attempt.status != "synced":
+    if not attempt or not attempt.external_review_id:
         return
     try:
-        external_status = get_connector(config).get_sync_status(attempt.external_review_id)
-    except IntegrationUnavailable:
+        connector = _connector(config)
+        if hasattr(connector, "get_sync_details"):
+            details = connector.get_sync_details(attempt.external_review_id)
+            attempt.file_status = details.file_status
+            attempt.memory_status = details.memory_status
+            attempt.withdrawal_status = details.withdrawal_status
+            if details.withdrawal_status == "withdrawn":
+                attempt.status = "withdrawn"
+            elif "needs_attention" in {
+                details.file_status,
+                details.memory_status,
+                details.withdrawal_status,
+            }:
+                attempt.status = "needs_attention"
+            elif details.file_status == "synced" and details.memory_status in {
+                "synced",
+                "disabled",
+            }:
+                attempt.status = "synced"
+            else:
+                attempt.status = "syncing"
+        else:
+            attempt.status = connector.get_sync_status(attempt.external_review_id)
+            attempt.file_status = attempt.status
+    except (IntegrationUnavailable, HTTPException):
         return
-    if external_status in {"synced", "withdrawn", "needs_attention"}:
-        attempt.status = external_status
-        db.commit()
+    db.commit()
 
 
 @app.get(
@@ -1018,6 +1071,12 @@ def _sync_response(attempt: SyncAttempt) -> dict:
         "external_review_id": attempt.external_review_id,
         "retries": attempt.retries,
         "error_code": attempt.error_code,
+        "file_status": attempt.file_status,
+        "memory_status": attempt.memory_status,
+        "withdrawal_status": attempt.withdrawal_status,
+        "fileStatus": attempt.file_status,
+        "memoryStatus": attempt.memory_status,
+        "withdrawalStatus": attempt.withdrawal_status,
     }
 
 
@@ -1038,7 +1097,10 @@ def sync_review(
     if not link:
         raise HTTPException(status_code=409, detail="请先由营销员确认 Hermes 客户关联")
     attempt = db.query(SyncAttempt).filter_by(idempotency_key=review.snapshot_id).one_or_none()
+    if attempt and attempt.status == "withdrawn":
+        raise HTTPException(status_code=409, detail="该审核快照已经撤回，不能用同一快照再次同步")
     if attempt and attempt.status == "synced":
+        _refresh_external_sync_status(attempt, config, db)
         return _sync_response(attempt)
     attempt = attempt or SyncAttempt(
         review_id=review.id,
@@ -1046,11 +1108,15 @@ def sync_review(
         status="pending",
     )
     attempt.status = "syncing"
+    attempt.file_status = "pending"
+    attempt.memory_status = "pending"
+    attempt.withdrawal_status = "not_requested"
     attempt.error_code = None
     db.add(attempt)
     db.commit()
     try:
-        external_id = _connector(config).append_review(
+        connector = _connector(config)
+        external_id = connector.append_review(
             link.external_customer_id,
             {
                 "reviewSnapshotId": review.snapshot_id,
@@ -1066,9 +1132,9 @@ def sync_review(
         attempt.error_code = "CONNECTOR_UNAVAILABLE"
         db.commit()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    attempt.status = "synced"
     attempt.external_review_id = external_id
     review.external_review_id = external_id
+    _refresh_external_sync_status(attempt, config, db)
     db.add(
         AuditEvent(
             event_type="integration.review.synced",
@@ -1111,10 +1177,27 @@ def withdraw_review_sync(
     if not attempt or not attempt.external_review_id:
         raise HTTPException(status_code=404, detail="没有可撤回的同步记录")
     try:
-        _connector(config).withdraw_review(attempt.external_review_id)
+        connector = _connector(config)
+        attempt.withdrawal_status = "pending"
+        attempt.status = "syncing"
+        db.commit()
+        connector.withdraw_review(attempt.external_review_id)
     except IntegrationUnavailable as exc:
+        attempt.withdrawal_status = "needs_attention"
+        attempt.status = "needs_attention"
+        attempt.retries += 1
+        attempt.error_code = "CONNECTOR_UNAVAILABLE"
+        db.commit()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
-    attempt.status = "withdrawn"
+    if hasattr(connector, "get_sync_details"):
+        _refresh_external_sync_status(attempt, config, db)
+    else:
+        # One-release compatibility for older connectors: a successful DELETE is
+        # authoritative even when their legacy status endpoint still says synced.
+        attempt.status = "withdrawn"
+        attempt.file_status = "withdrawn"
+        attempt.withdrawal_status = "withdrawn"
+        db.commit()
     db.add(
         AuditEvent(
             event_type="integration.review.withdrawn",

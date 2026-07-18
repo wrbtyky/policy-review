@@ -15,11 +15,15 @@ function abortError(): DOMException {
 export async function waitForNextPoll(signal: AbortSignal, delayMs: number): Promise<void> {
   if (signal.aborted) throw abortError();
   await new Promise<void>((resolve, reject) => {
-    const timer = window.setTimeout(resolve, delayMs);
-    signal.addEventListener("abort", () => {
+    const onAbort = () => {
       window.clearTimeout(timer);
       reject(abortError());
-    }, {once: true});
+    };
+    const timer = window.setTimeout(() => {
+      signal.removeEventListener("abort", onAbort);
+      resolve();
+    }, delayMs);
+    signal.addEventListener("abort", onAbort, {once: true});
   });
 }
 

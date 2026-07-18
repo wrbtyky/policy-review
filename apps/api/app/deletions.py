@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from datetime import UTC, datetime, timedelta
 
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import Session
 
 from .config import Settings
@@ -30,14 +31,9 @@ def process_deletion_job(db: Session, job: DeletionJob, settings: Settings) -> D
 
     if job.status == "completed":
         return job
-    customer = db.get(Customer, job.customer_id)
-    if not customer:
-        job.status = "completed"
-        job.completed_at = datetime.now(UTC)
-        job.external_review_ids_json = []
-        job.withdrawn_review_ids_json = []
-        db.commit()
-        return job
+    original_customer_id = job.customer_id
+    requested_by = job.requested_by
+    customer = db.get(Customer, original_customer_id)
 
     job.status = "syncing"
     job.error_code = None
@@ -51,6 +47,18 @@ def process_deletion_job(db: Session, job: DeletionJob, settings: Settings) -> D
                 continue
             assert connector is not None
             connector.withdraw_review(external_review_id)
+            if hasattr(connector, "get_sync_details"):
+                details = connector.get_sync_details(external_review_id)
+                if details.withdrawal_status != "withdrawn":
+                    # The bridge removes the managed file synchronously, but its
+                    # Nowledge deletion can still be pending. Keep local data until
+                    # every connected copy confirms the complete withdrawal.
+                    job.status = "needs_attention"
+                    job.retries += 1
+                    job.error_code = "EXTERNAL_WITHDRAWAL_PENDING"
+                    job.withdrawn_review_ids_json = sorted(withdrawn)
+                    db.commit()
+                    return job
             withdrawn.add(external_review_id)
             job.withdrawn_review_ids_json = sorted(withdrawn)
             db.commit()
@@ -65,14 +73,18 @@ def process_deletion_job(db: Session, job: DeletionJob, settings: Settings) -> D
         db.commit()
         return job
 
-    review_ids = [item.id for item in db.query(Review).filter_by(customer_id=customer.id).all()]
-    linked_entity_ids = [customer.id, *review_ids]
+    review_ids = (
+        [item.id for item in db.query(Review).filter_by(customer_id=customer.id).all()]
+        if customer
+        else []
+    )
+    linked_entity_ids = [original_customer_id, *review_ids]
     if linked_entity_ids:
         db.query(AuditEvent).filter(AuditEvent.entity_id.in_(linked_entity_ids)).delete(
             synchronize_session=False
         )
 
-    subject_hash = _digest(customer.id)
+    subject_hash = _digest(original_customer_id)
     external_hashes = sorted(_digest(value) for value in job.external_review_ids_json)
     tombstone = (
         db.query(DeletionTombstone).filter_by(subject_hash=subject_hash).one_or_none()
@@ -85,16 +97,21 @@ def process_deletion_job(db: Session, job: DeletionJob, settings: Settings) -> D
     )
     tombstone.external_review_hashes_json = external_hashes
     db.add(tombstone)
-    db.delete(customer)
+    if customer:
+        db.delete(customer)
     job.status = "completed"
     job.error_code = None
     job.completed_at = datetime.now(UTC)
     job.external_review_ids_json = []
     job.withdrawn_review_ids_json = []
+    # Keep the short-lived job queryable by its job ID without retaining the
+    # original local customer identifier or operator name indefinitely.
+    job.customer_id = f"deleted-{subject_hash[:28]}"
+    job.requested_by = "system"
     db.add(
         AuditEvent(
             event_type="review.customer.deleted",
-            actor=job.requested_by,
+            actor=requested_by,
             entity_id=subject_hash,
             payload_json={"deletion_job_id": job.id, "external_copy_count": len(external_hashes)},
         )
@@ -105,9 +122,18 @@ def process_deletion_job(db: Session, job: DeletionJob, settings: Settings) -> D
 
 
 def process_pending_deletions(db: Session, settings: Settings, limit: int = 10) -> int:
+    stale_cutoff = datetime.now(UTC) - timedelta(minutes=5)
     jobs = (
         db.query(DeletionJob)
-        .filter(DeletionJob.status.in_(("pending", "needs_attention")))
+        .filter(
+            or_(
+                DeletionJob.status.in_(("pending", "needs_attention")),
+                and_(
+                    DeletionJob.status == "syncing",
+                    DeletionJob.updated_at < stale_cutoff,
+                ),
+            )
+        )
         .order_by(DeletionJob.created_at.asc())
         .limit(limit)
         .all()
@@ -118,10 +144,18 @@ def process_pending_deletions(db: Session, settings: Settings, limit: int = 10) 
 
 
 def cleanup_expired_tombstones(db: Session) -> int:
-    count = (
+    now = datetime.now(UTC)
+    tombstone_count = (
         db.query(DeletionTombstone)
-        .filter(DeletionTombstone.retain_until < datetime.now(UTC))
+        .filter(DeletionTombstone.retain_until < now)
         .delete(synchronize_session=False)
     )
+    # The tombstone is the durable audit marker. Once it has outlived the
+    # seven-day backup window, completed operational jobs no longer add value.
+    db.query(DeletionJob).filter(
+        DeletionJob.status == "completed",
+        DeletionJob.completed_at.is_not(None),
+        DeletionJob.completed_at < now - timedelta(days=8),
+    ).delete(synchronize_session=False)
     db.commit()
-    return count
+    return tombstone_count

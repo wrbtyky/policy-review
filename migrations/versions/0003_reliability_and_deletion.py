@@ -109,10 +109,12 @@ def upgrade() -> None:
             sa.Column("created_at", sa.DateTime(timezone=True), nullable=False),
             sa.Column("retain_until", sa.DateTime(timezone=True), nullable=False),
             sa.PrimaryKeyConstraint("id"),
-            sa.UniqueConstraint("subject_hash"),
         )
         op.create_index(
-            "ix_deletion_tombstones_subject_hash", "deletion_tombstones", ["subject_hash"]
+            "ix_deletion_tombstones_subject_hash",
+            "deletion_tombstones",
+            ["subject_hash"],
+            unique=True,
         )
         op.create_index(
             "ix_deletion_tombstones_retain_until", "deletion_tombstones", ["retain_until"]

@@ -13,11 +13,15 @@ EXPECTED_TABLES = {
     "ai_sessions",
     "audit_events",
     "customers",
+    "deletion_jobs",
+    "deletion_tombstones",
     "integration_links",
     "review_jobs",
     "reviews",
     "sync_attempts",
+    "worker_heartbeats",
 }
+EXPECTED_REVISION = "0003_reliability"
 
 
 def test_initial_migration_round_trip(tmp_path, monkeypatch) -> None:
@@ -31,8 +35,9 @@ def test_initial_migration_round_trip(tmp_path, monkeypatch) -> None:
     engine = create_engine(database_url)
     assert EXPECTED_TABLES <= set(inspect(engine).get_table_names())
     with engine.connect() as connection:
-        assert connection.execute(text("select version_num from alembic_version")).scalar_one() == (
-            "0002_ai_access"
+        assert (
+            connection.execute(text("select version_num from alembic_version")).scalar_one()
+            == EXPECTED_REVISION
         )
 
     # The checked-in migration must represent the current SQLAlchemy metadata.
@@ -54,8 +59,9 @@ def test_initial_migration_adopts_complete_legacy_schema(tmp_path, monkeypatch) 
     command.upgrade(config, "head")
 
     with engine.connect() as connection:
-        assert connection.execute(text("select version_num from alembic_version")).scalar_one() == (
-            "0002_ai_access"
+        assert (
+            connection.execute(text("select version_num from alembic_version")).scalar_one()
+            == EXPECTED_REVISION
         )
     command.check(config)
     engine.dispose()

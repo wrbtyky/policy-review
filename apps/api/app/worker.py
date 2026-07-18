@@ -20,7 +20,7 @@ LOGGER = logging.getLogger("policy-review-worker")
 def main() -> None:
     logging.basicConfig(level=logging.INFO)
     settings = get_settings()
-    settings.validate_for_startup()
+    settings.validate_for_startup(component="worker")
     if settings.env != "production":
         create_schema()
     while True:
@@ -28,7 +28,7 @@ def main() -> None:
         db = SessionLocal()
         try:
             retention = cleanup_expired_customer_data(db, settings)
-            if retention["customers"] or retention["audit_events"]:
+            if retention["queued_deletions"] or retention["audit_events"]:
                 LOGGER.info("expired customer data cleaned: %s", retention)
             deletions = process_pending_deletions(db, settings)
             if deletions:

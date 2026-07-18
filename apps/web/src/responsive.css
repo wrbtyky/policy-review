@@ -833,6 +833,43 @@ body,
 .hermes-danger-actions button.danger { border-color:#e6b8b3;color:#b42318; }
 .hermes-danger-actions button:disabled { opacity:.5; }
 
+.upload > button.cancel-processing {
+  margin-top: 8px;
+  border: 1px solid #9aafa5;
+  background: #fff;
+  color: #315c4c;
+}
+
+.report-head-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 9px;
+  flex-wrap: wrap;
+}
+
+.report-head-actions .delete-customer {
+  border: 1px solid #e1b7b2;
+  border-radius: 999px;
+  padding: 8px 12px;
+  background: #fff;
+  color: #a62b21;
+  font-size: 12px;
+  font-weight: 700;
+}
+
+.report-head-actions .delete-customer:disabled { opacity: .5; }
+.feature-notice.integration-error { background: #fff1f0; color: #8f241c; }
+.feature-notice.integration-error button {
+  margin-top: 10px;
+  border: 1px solid #dfaaa4;
+  border-radius: 8px;
+  padding: 8px 11px;
+  background: #fff;
+  color: #8f241c;
+  font-weight: 700;
+}
+
 @media (max-width: 900px) {
   .metrics {
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -872,6 +909,16 @@ body,
 }
 
 @media (max-width: 520px) {
+  .report-head {
+    align-items: flex-start;
+    gap: 12px;
+  }
+
+  .report-head-actions {
+    align-items: flex-end;
+    flex-direction: column;
+  }
+
   .panorama-section {
     margin-inline: -4px;
     padding: 13px;

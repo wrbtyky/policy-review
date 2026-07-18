@@ -1,0 +1,19 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+CONFIG=/etc/policy-review/backup.env
+# shellcheck disable=SC1090
+source "$CONFIG"
+: "${R2_RESTIC_REPOSITORY:?}"
+TARGET=$(mktemp -d /var/lib/policy-review-backup/restore-check.XXXXXX)
+trap 'rm -rf -- "$TARGET"' EXIT
+
+restic --repo "$R2_RESTIC_REPOSITORY" check
+restic --repo "$R2_RESTIC_REPOSITORY" restore latest --target "$TARGET"
+DUMP=$(find "$TARGET" -type f -name postgres.dump -print -quit)
+[[ -n $DUMP ]]
+docker run --rm -i postgres:17-alpine pg_restore --list <"$DUMP" >/dev/null
+ARCHIVE=$(find "$TARGET" -type f -name hermes-policy-review.tar.gz -print -quit)
+[[ -z $ARCHIVE ]] || tar -tzf "$ARCHIVE" >/dev/null
+echo "隔离恢复验证通过：$(date -u +%FT%TZ)。未写入生产目录。"

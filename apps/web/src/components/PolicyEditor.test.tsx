@@ -5,7 +5,7 @@ import type {Review} from "../types";
 
 const review = {
   id: "review-1", customer_id: "customer-1", customer_name: "测试客户",
-  status: "draft", revision: 3, schemaVersion: "policy-review/v1",
+  status: "draft", revision: 3, schema_version: 1,
   summary: {policy_count: 1, total_paid: 1000, cash_value: 500, account_value: 0, next_year_premium: 0},
   policies: [{
     policy_number: "P001", product_name: "原产品", applicant: "测试客户", insured: "测试客户",
