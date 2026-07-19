@@ -1,4 +1,4 @@
-# 衡见 · 保单检视 v0.6.0
+# 衡见 · 保单检视 v0.6.1
 
 这是一个移动端优先的保单 PDF 解析、人工校验和报告系统。基础流程完全不依赖 AI：营销员可以在手机、iPad 或电脑上传加密 PDF，核对保单字段，然后导出 PDF、长图或离线 HTML。
 
@@ -79,8 +79,9 @@ npm run dev
 
 - [零代码经验部署、升级、备份、恢复与回滚](docs/DEPLOYMENT_ZH.md)
 - [Hermes 客户资料与可选 AI 集成](docs/HERMES_INTEGRATION_ZH.md)
-- [v0.6.0 发布与安全说明](docs/RELEASE_0.6.0_ZH.md)
+- [v0.6.1 发布说明](docs/RELEASE_0.6.1_ZH.md)
+- [v0.6.0 安全升级说明](docs/RELEASE_0.6.0_ZH.md)
 - [私密真实报告回归测试](docs/PRIVATE_REGRESSION_ZH.md)
 - [当前实施状态](IMPLEMENTATION_STATUS.md)
 
-`docs/HOTFIX_*.md` 是旧版本的历史记录，不再作为当前部署步骤。新部署和升级都只看 v0.6.0 文档。
+`docs/HOTFIX_*.md` 是旧版本的历史记录，不再作为当前部署步骤。新部署和升级都只看 v0.6.1 文档。
