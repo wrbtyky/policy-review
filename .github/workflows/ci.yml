@@ -23,6 +23,10 @@ jobs:
         with:
           enable-cache: true
       - run: uv sync --frozen --extra dev
+      - name: Install CJK font for report rendering tests
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
       - run: uv run ruff check apps tests migrations scripts
       - run: uv run pytest
       - run: uv run python scripts/scan_tracked_secrets.py
@@ -53,7 +57,7 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-      - uses: aquasecurity/trivy-action@0.33.1
+      - uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
           scan-ref: .
