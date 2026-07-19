@@ -40,7 +40,9 @@ class UserAccount(Base):
     role: Mapped[str] = mapped_column(String(24), default="tester", index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     session_version: Mapped[int] = mapped_column(Integer, default=1)
-    hermes_connector_key: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    hermes_connector_key: Mapped[str | None] = mapped_column(
+        String(80), nullable=True, unique=True, index=True
+    )
     created_by_id: Mapped[str | None] = mapped_column(
         ForeignKey("user_accounts.id", ondelete="SET NULL"), nullable=True
     )

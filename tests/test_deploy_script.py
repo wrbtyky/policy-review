@@ -30,6 +30,9 @@ def test_failed_release_rolls_back_without_running_old_migration(tmp_path: Path)
         + "\n",
         encoding="utf-8",
     )
+    (app_dir / "pyproject.toml").write_text(
+        '[project]\nversion = "0.6.0"\n', encoding="utf-8"
+    )
     (app_dir / ".release-current").write_text(
         "\n".join(
             [

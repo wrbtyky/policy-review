@@ -69,6 +69,12 @@ def test_initial_migration_round_trip(tmp_path, monkeypatch) -> None:
         connection.rollback()
 
     inspector = inspect(engine)
+    connector_index = next(
+        item
+        for item in inspector.get_indexes("user_accounts")
+        if item["name"] == "ix_user_accounts_hermes_connector_key"
+    )
+    assert bool(connector_index["unique"])
     for table in ("customers", "review_jobs", "agent_profiles", "deletion_jobs"):
         account_column = next(
             item for item in inspector.get_columns(table) if item["name"] == "account_id"

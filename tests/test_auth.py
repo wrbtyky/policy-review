@@ -1,14 +1,16 @@
+import time
 from dataclasses import replace
 
 import pyotp
 import pytest
-from app.auth import _verify, ensure_admin_account, login
+from app.auth import _sign, _verify, ensure_admin_account, login, require_principal
 from app.config import get_settings
 from app.db import SessionLocal, create_schema
 from app.main import _login_failures, app
 from app.schemas import LoginRequest
 from fastapi import HTTPException, Response
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
 
 def auth_settings(**changes):
@@ -80,3 +82,35 @@ def test_login_rate_limit_blocks_repeated_password_guessing() -> None:
             assert blocked.headers["cache-control"].startswith("no-store")
     finally:
         _login_failures.clear()
+
+
+def test_legacy_admin_cookie_is_revoked_after_session_version_changes() -> None:
+    settings = auth_settings()
+    create_schema()
+    request = Request(
+        {
+            "type": "http",
+            "method": "GET",
+            "path": "/api/v1/reviews",
+            "headers": [],
+            "query_string": b"",
+            "scheme": "http",
+            "server": ("testserver", 80),
+            "client": ("127.0.0.1", 1234),
+        }
+    )
+    legacy_cookie = _sign(
+        {"sub": settings.admin_username, "exp": int(time.time()) + 3600},
+        settings.session_secret,
+    )
+    with SessionLocal() as db:
+        account = ensure_admin_account(db, settings)
+        account.session_version = 1
+        db.commit()
+        assert require_principal(request, legacy_cookie, settings, db).is_admin
+
+        account.session_version = 2
+        db.commit()
+        with pytest.raises(HTTPException) as revoked:
+            require_principal(request, legacy_cookie, settings, db)
+        assert revoked.value.status_code == 401

@@ -27,6 +27,9 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
   status, headers: {"Content-Type": "application/json"},
 });
 
+const acceptConsentFor = (accountId: string) =>
+  window.sessionStorage.setItem(`policy-review-consent:${accountId}`, "privacy-v2");
+
 function authenticatedFetch(
   initialReview: Review,
   link: unknown = {enabled: false, linked: false, sync: null},
@@ -72,8 +75,21 @@ describe("App", () => {
     expect(String(mock.mock.calls[0][0])).toContain("/api/v1/auth/status");
   });
 
+  it("声明确认按账号隔离，不能沿用同一浏览器中其他账号的确认", async () => {
+    acceptConsentFor("admin-1");
+    const {requests} = authenticatedFetch(
+      makeReview(),
+      {enabled: false, linked: false, sync: null},
+      {id: "tester-1", username: "friend", displayName: "朋友", role: "tester", hermesConnected: false},
+    );
+    render(<App />);
+
+    expect(await screen.findByRole("heading", {name: "使用前请确认"})).toBeInTheDocument();
+    expect(requests.some(({path}) => path.endsWith("/api/v1/reviews"))).toBe(false);
+  });
+
   it("保存逐保单修改时发送后端要求的 schema_version 与 revision", async () => {
-    window.sessionStorage.setItem("policy-review-consent", "privacy-v2");
+    acceptConsentFor("admin-1");
     const {requests} = authenticatedFetch(makeReview());
     render(<App />);
 
@@ -90,7 +106,7 @@ describe("App", () => {
   });
 
   it("分别展示 Hermes 三类状态，并在未加密导出前二次确认", async () => {
-    window.sessionStorage.setItem("policy-review-consent", "privacy-v2");
+    acceptConsentFor("admin-1");
     const {requests} = authenticatedFetch(makeReview("confirmed"), {
       enabled: true, linked: true, externalCustomerId: "hermes-1", confirmedBy: "admin",
       confirmedAt: "2026-07-17T00:00:00Z",
@@ -120,7 +136,7 @@ describe("App", () => {
   });
 
   it("普通账号未绑定独立 Hermes 时不展示入口，也不读取管理员连接", async () => {
-    window.sessionStorage.setItem("policy-review-consent", "privacy-v2");
+    acceptConsentFor("tester-1");
     const {requests} = authenticatedFetch(
       makeReview("confirmed"),
       {enabled: true, linked: false, sync: null},
@@ -135,7 +151,7 @@ describe("App", () => {
   });
 
   it("普通账号仅在绑定自己的 Hermes 后显示导入区，仍不显示 AI", async () => {
-    window.sessionStorage.setItem("policy-review-consent", "privacy-v2");
+    acceptConsentFor("tester-2");
     const {requests} = authenticatedFetch(
       makeReview("confirmed"),
       {enabled: true, linked: false, sync: null},

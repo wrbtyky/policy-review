@@ -109,6 +109,15 @@ def upgrade() -> None:
         op.create_index("ix_user_accounts_role", "user_accounts", ["role"])
         op.create_index("ix_user_accounts_is_active", "user_accounts", ["is_active"])
 
+    connector_index = "ix_user_accounts_hermes_connector_key"
+    if connector_index not in _indexes("user_accounts"):
+        op.create_index(
+            connector_index,
+            "user_accounts",
+            ["hermes_connector_key"],
+            unique=True,
+        )
+
     existing_admin = op.get_bind().execute(
         sa.text("SELECT id FROM user_accounts WHERE id = :id"), {"id": LEGACY_ADMIN_ID}
     ).first()

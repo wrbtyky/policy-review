@@ -15,7 +15,14 @@ HEALTH_DELAY_SECONDS=${POLICY_REVIEW_HEALTH_DELAY_SECONDS:-4}
 [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ $API_IMAGE =~ ^ghcr\.io/[a-z0-9._-]+/policy-review-api@sha256:[0-9a-f]{64}$ ]]
 [[ $WEB_IMAGE =~ ^ghcr\.io/[a-z0-9._-]+/policy-review-web@sha256:[0-9a-f]{64}$ ]]
-[[ -f $APP_DIR/docker-compose.yml && -f $APP_DIR/.env.production ]]
+[[ -f $APP_DIR/docker-compose.yml && -f $APP_DIR/.env.production && -f $APP_DIR/pyproject.toml ]]
+
+EXPECTED_SOURCE_VERSION=${VERSION#v}
+SOURCE_VERSION=$(sed -n 's/^version = "\([^"]*\)"/\1/p' "$APP_DIR/pyproject.toml" | head -n1)
+if [[ $SOURCE_VERSION != "$EXPECTED_SOURCE_VERSION" ]]; then
+  echo "服务器源码版本 ${SOURCE_VERSION:-unknown} 与部署版本 $VERSION 不一致" >&2
+  exit 64
+fi
 
 exec 9>"$LOCK_FILE"
 flock -n 9 || { echo "已有部署正在运行" >&2; exit 75; }

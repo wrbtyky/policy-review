@@ -185,10 +185,14 @@ def require_principal(
         # Accept a v0.6.2 administrator cookie only during the upgrade window.
         account_id = LEGACY_ADMIN_ID
     account = db.get(UserAccount, account_id)
+    # v0.6.2 cookies did not contain ``sv``. Treat them as version 1 rather
+    # than whatever the account currently has, so a later password change
+    # reliably revokes every legacy session as well.
+    token_session_version = int(payload.get("sv", 1))
     if (
         not account
         or not account.is_active
-        or int(payload.get("sv", account.session_version)) != account.session_version
+        or token_session_version != account.session_version
     ):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,

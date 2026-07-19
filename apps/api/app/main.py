@@ -548,7 +548,14 @@ def admin_assign_hermes_connector(
             payload_json={"connector_key": connector_key},
         )
     )
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="该 Hermes 连接已分配给其他账号，不能共享",
+        ) from exc
     return {
         "accountId": account.id,
         "connectorKey": connector_key,
@@ -791,12 +798,19 @@ def _ai_status(db: Session, actor: str, config: Settings) -> dict:
     }
 
 
+def _require_ai_admin(principal) -> None:
+    if not principal.is_admin:
+        raise HTTPException(status_code=403, detail="测试账号未开通 AI 解读")
+
+
 @app.get("/api/v1/ai/status", dependencies=[Depends(require_auth)])
 def ai_status(
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
+    _require_ai_admin(principal)
     return _ai_status(db, actor, config)
 
 
@@ -1171,6 +1185,7 @@ def get_ai_analysis(
     review = _owned_review(db, review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
+    _require_ai_admin(principal)
     session = (
         db.query(AISession)
         .filter_by(review_id=review.id, snapshot_id=review.snapshot_id)
@@ -1195,6 +1210,7 @@ def create_ai_analysis(
     review = _owned_review(db, review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
+    _require_ai_admin(principal)
     if review.status != "confirmed" or not review.snapshot_id:
         raise HTTPException(status_code=409, detail="请先完成人工校验并确认审核快照")
     _require_ai_grant(db, actor, config)
@@ -1239,6 +1255,7 @@ def edit_ai_analysis(
     review = _owned_review(db, session.review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="AI 解读不存在")
+    _require_ai_admin(principal)
     if session.snapshot_id != review.snapshot_id:
         raise HTTPException(status_code=409, detail="该 AI 草稿不属于当前审核快照")
     update_session_answer(session, payload, actor)
@@ -1273,6 +1290,7 @@ def approve_ai_analysis(
     review = _owned_review(db, session.review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="AI 解读不存在")
+    _require_ai_admin(principal)
     if review.status != "confirmed" or session.snapshot_id != review.snapshot_id:
         raise HTTPException(status_code=409, detail="只能确认当前已发布审核快照的 AI 解读")
     session_answer(session)
@@ -1688,6 +1706,7 @@ def review_customer_link(
 @app.get(
     "/api/v1/integrations/customer-candidates",
     dependencies=[Depends(require_auth)],
+    deprecated=True,
 )
 def integration_customer_candidates(
     principal: AuthPrincipal,

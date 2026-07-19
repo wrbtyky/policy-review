@@ -62,9 +62,47 @@ HERMES_ACCOUNT_CONNECTORS_JSON={}
 
 不要修改现有的管理员密码、会话密钥、数据库密码和 Hermes Token。
 
-### 第 5 步：安装 v0.6.3 部署文件和固定镜像
+### 第 5 步：下载并核对 v0.6.3 源码包
 
-使用 GitHub Release 中的 v0.6.3 源码包替换程序文件，但保留服务器原有 `.env.production`。然后把 Release 页面给出的 API、Web 镜像完整摘要写入：
+在 Windows 浏览器打开 GitHub 的 v0.6.3 Release，下载下面两个文件到“下载”目录：
+
+- `policy-review-v0.6.3-source.zip`
+- `policy-review-v0.6.3-source.zip.sha256`
+
+在 Windows PowerShell 上传到服务器：
+
+```powershell
+scp "$HOME\Downloads\policy-review-v0.6.3-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "$HOME\Downloads\policy-review-v0.6.3-source.zip.sha256" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+```
+
+回到服务器终端核对文件。必须显示 `OK` 才能继续：
+
+```bash
+cd /tmp
+sha256sum -c policy-review-v0.6.3-source.zip.sha256
+```
+
+### 第 6 步：安装源码文件，同时保留生产密码
+
+下面的命令只覆盖 GitHub 中的程序文件。仓库本身不包含 `.env.production`，因此现有生产密码和令牌不会被源码包替换：
+
+```bash
+cd /opt/policy-review
+sudo unzip -q -o /tmp/policy-review-v0.6.3-source.zip -d /opt/policy-review
+sudo chown -R "$(id -u):$(id -g)" /opt/policy-review
+sudo chmod 600 /opt/policy-review/.env.production
+sudo install -o root -g root -m 0755 \
+  /opt/policy-review/ops/deploy/policy-review-deploy \
+  /usr/local/sbin/policy-review-deploy
+grep -n 'version = "0.6.3"' pyproject.toml
+```
+
+最后一条必须显示 `version = "0.6.3"`。如果没有显示，先停止，不要运行迁移。
+
+### 第 7 步：写入固定镜像摘要
+
+把 Release 页面 `release-manifest.json` 中的 API、Web 镜像完整摘要写入 `.env.production`：
 
 ```text
 POLICY_REVIEW_API_IMAGE=ghcr.io/YOUR_GITHUB_USER/policy-review-api@sha256:完整摘要
@@ -73,7 +111,7 @@ POLICY_REVIEW_WEB_IMAGE=ghcr.io/YOUR_GITHUB_USER/policy-review-web@sha256:完整
 
 绝对不要填写 `latest`。
 
-### 第 6 步：检查、迁移并启动
+### 第 8 步：检查、迁移并启动
 
 ```bash
 cd /opt/policy-review
@@ -83,7 +121,7 @@ sudo docker compose --env-file .env.production run --rm migrate
 sudo docker compose --env-file .env.production up -d --remove-orphans
 ```
 
-### 第 7 步：验收
+### 第 9 步：验收
 
 ```bash
 curl -fsS https://review.example.com/api/health

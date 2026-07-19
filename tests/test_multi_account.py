@@ -237,6 +237,12 @@ def test_every_customer_review_job_export_and_profile_are_tenant_isolated(
         assert [row["id"] for row in client_a.get("/api/v1/customers").json()] == [customer_a]
         assert client_a.get(f"/api/v1/reviews/{review_b}").status_code == 404
         assert client_a.get(f"/api/v1/review-jobs/{job_b}").status_code == 404
+        assert (
+            client_a.post(
+                f"/api/v1/review-jobs/{job_b}/unlock", json={"passwords": {}}
+            ).status_code
+            == 404
+        )
         assert client_a.get(f"/api/v1/review-jobs/{job_a}").status_code == 200
         assert (
             client_a.patch(
@@ -254,6 +260,38 @@ def test_every_customer_review_job_export_and_profile_are_tenant_isolated(
             == 404
         )
         assert client_a.get(f"/api/v1/reviews/{review_b}/ai-analysis").status_code == 404
+        assert client_a.get("/api/v1/ai/status").status_code == 403
+        assert client_a.get(f"/api/v1/reviews/{review_a}/ai-analysis").status_code == 403
+        assert client_a.post(f"/api/v1/reviews/{review_a}/ai-analysis").status_code == 403
+        assert (
+            client_a.get(f"/api/v1/integrations/reviews/{review_b}/link").status_code
+            == 404
+        )
+        assert (
+            client_a.post(f"/api/v1/integrations/reviews/{review_b}/sync").status_code
+            == 404
+        )
+        assert (
+            client_a.get(f"/api/v1/integrations/reviews/{review_b}/status").status_code
+            == 404
+        )
+        assert (
+            client_a.delete(f"/api/v1/integrations/reviews/{review_b}/sync").status_code
+            == 404
+        )
+        assert (
+            client_a.post(
+                "/api/v1/integrations/customer-links",
+                json={"customer_id": customer_b, "external_customer_id": "external-b"},
+            ).status_code
+            == 404
+        )
+        assert (
+            client_a.delete(
+                f"/api/v1/integrations/customer-links/{customer_b}"
+            ).status_code
+            == 404
+        )
         assert client_a.delete(f"/api/v1/customers/{customer_b}").status_code == 404
 
         saved = client_a.put(

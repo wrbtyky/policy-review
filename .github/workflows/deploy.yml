@@ -7,6 +7,11 @@ on:
         description: "已发布的版本标签，例如 v0.6.3"
         required: true
         type: string
+      source_files_installed:
+        description: "已经先把同版本源码包安装到服务器，并保留 .env.production"
+        required: true
+        default: false
+        type: boolean
 
 permissions:
   contents: read
@@ -31,8 +36,10 @@ jobs:
         shell: bash
         env:
           TAG: ${{ inputs.release_tag }}
+          SOURCE_FILES_INSTALLED: ${{ inputs.source_files_installed }}
         run: |
           set -euo pipefail
+          [[ "$SOURCE_FILES_INSTALLED" == "true" ]]
           [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           OWNER=${GITHUB_REPOSITORY_OWNER,,}
           API_TAG="ghcr.io/${OWNER}/policy-review-api:${TAG}"

@@ -12,11 +12,14 @@ import type {
 type ExportFormat = "pdf" | "png" | "html";
 
 const CONSENT_VERSION = "privacy-v2";
+const consentStorageKey = (accountId: string) => `policy-review-consent:${accountId}`;
+const hasAccountConsent = (accountId: string) =>
+  window.sessionStorage.getItem(consentStorageKey(accountId)) === CONSENT_VERSION;
 const CONSENT_ITEMS = [
   {
     key: "privacy",
     title: "数据安全与七天自动删除",
-    text: "原始 PDF、解密副本、PDF 密码和页面预览仅用于本次处理，完成、失败或超时后自动删除。系统管理的检视资料最长保留 7 天，到期自动级联删除。只有管理员账号主动确认客户对应关系并点击写入时，已审核保单资料才会复制到管理员自己的 Hermes 客户文件夹及 Nowledge Mem；普通测试账号没有该入口和接口权限。系统不会向未经授权的第三方提供资料，操作人应对下载、转发和备份的保密性负责。",
+    text: "原始 PDF、解密副本、PDF 密码和页面预览仅用于本次处理，完成、失败或超时后自动删除。系统管理的检视资料最长保留 7 天，到期自动级联删除。只有当前账号已由管理员明确绑定其独立 Hermes，且操作人确认客户对应关系并点击写入时，已审核资料才会复制到该账号自己的 Hermes 客户文件夹及 Nowledge Mem；未绑定账号没有入口，也不会借用其他账号的连接。系统不会向未经授权的第三方提供资料，操作人应对下载、转发和备份的保密性负责。",
   },
   {
     key: "reference",
@@ -47,7 +50,7 @@ const syncField = (sync: HermesLinkStatus["sync"], camel: "fileStatus" | "memory
 };
 
 export default function App() {
-  const [authLink] = useState(() => {
+  const [authLink, setAuthLink] = useState(() => {
     const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const result = {invite: params.get("invite") || "", reset: params.get("reset") || ""};
     if (result.invite || result.reset) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
@@ -81,9 +84,7 @@ export default function App() {
   const [connectorOptions, setConnectorOptions] = useState<Array<{key: string; kind: string}>>([]);
   const [inviteLabel, setInviteLabel] = useState("");
   const [shareLink, setShareLink] = useState("");
-  const [consentAccepted, setConsentAccepted] = useState(
-    () => window.sessionStorage.getItem("policy-review-consent") === CONSENT_VERSION,
-  );
+  const [consentAccepted, setConsentAccepted] = useState(false);
   const [consents, setConsents] = useState<Record<string, boolean>>({});
   const [aiStatus, setAiStatus] = useState<AIStatus | null>(null);
   const [aiAnalysis, setAiAnalysis] = useState<AIAnalysis | null>(null);
@@ -109,6 +110,7 @@ export default function App() {
     setPasswords({}); setExportPassword(""); setAiCurrentPassword(""); setAiKey("");
     setAuthenticated(false); setReviews([]); setActive(null); setBusy(false); setExporting(null);
     setAccount(null); setAdminAccounts([]); setAdminInvitations([]); setShareLink("");
+    setConsentAccepted(false); setConsents({});
   }
 
   function cancelProcessing() {
@@ -130,7 +132,9 @@ export default function App() {
       try {
         const status = await api<AuthStatus>("/api/v1/auth/status");
         setAuthDisabled(status.authDisabled);
-        setAccount(status.account || (status.authDisabled ? {id: "local", username: "admin", displayName: "管理员", role: "admin", hermesConnected: false} : null));
+        const resolvedAccount = status.account || (status.authDisabled ? {id: "local", username: "admin", displayName: "管理员", role: "admin", hermesConnected: false} : null);
+        const accepted = Boolean(resolvedAccount && hasAccountConsent(resolvedAccount.id));
+        setAccount(resolvedAccount); setConsentAccepted(accepted);
         let signedIn = status.authenticated ?? status.authDisabled;
         // v0.5.x 兼容：旧接口没有 authenticated，使用受保护端点验证 Cookie。
         if (status.authenticated === undefined && !status.authDisabled) {
@@ -138,8 +142,8 @@ export default function App() {
           catch (error) { if (!(error instanceof ApiError && error.status === 401)) throw error; }
         }
         setAuthenticated(signedIn);
-        if (signedIn && consentAccepted) await refresh();
-        if (signedIn && consentAccepted) {
+        if (signedIn && accepted) await refresh();
+        if (signedIn && accepted) {
           void api<AgentProfile>("/api/v1/agent-profile").then(setAgent).catch(() => undefined);
         }
       } catch { setAuthenticated(false); }
@@ -534,8 +538,10 @@ export default function App() {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({...loginForm, totp: loginForm.totp || null}),
       });
-      setAccount(result.account); setAuthenticated(true); setLoginForm({...loginForm, password: "", totp: ""}); setMessage("登录成功");
-      if (consentAccepted) {
+      const accepted = hasAccountConsent(result.account.id);
+      setAccount(result.account); setAuthenticated(true); setConsentAccepted(accepted);
+      setLoginForm({...loginForm, password: "", totp: ""}); setMessage("登录成功");
+      if (accepted) {
         await refresh();
         void api<AgentProfile>("/api/v1/agent-profile").then(setAgent).catch(() => undefined);
       }
@@ -554,7 +560,9 @@ export default function App() {
           password: registerForm.password,
         }),
       });
-      setAccount(result.account); setAuthenticated(true); setRegisterForm({...registerForm, password: ""});
+      setAuthLink({invite: "", reset: ""});
+      setAccount(result.account); setAuthenticated(true); setConsentAccepted(false);
+      setRegisterForm({...registerForm, password: ""});
       setMessage("测试账号已创建；你的客户资料与其他账号完全隔离");
     } catch (error) { setMessage((error as Error).message); }
   }
@@ -566,8 +574,10 @@ export default function App() {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({reset_code: authLink.reset, new_password: resetPassword}),
       });
+      setAuthLink({invite: "", reset: ""});
       const status = await api<AuthStatus>("/api/v1/auth/status");
-      setAccount(status.account); setAuthenticated(true); setResetPassword("");
+      const accepted = Boolean(status.account && hasAccountConsent(status.account.id));
+      setAccount(status.account); setAuthenticated(true); setConsentAccepted(accepted); setResetPassword("");
       setMessage("密码已重置，其他设备上的旧登录已失效");
     } catch (error) { setMessage((error as Error).message); }
   }
@@ -587,7 +597,7 @@ export default function App() {
     if (!window.confirm("确认删除测试账号及其全部客户检视？账号会立即停用，资料进入后台清除流程，无法恢复。")) return;
     try {
       await api("/api/v1/account", {method: "DELETE"});
-      window.sessionStorage.removeItem("policy-review-consent");
+      if (account) window.sessionStorage.removeItem(consentStorageKey(account.id));
       setConsentAccepted(false); setConsents({}); resetAuthenticatedState();
       setMessage("账号已停用，客户资料正在安全清除");
     } catch (error) { setMessage((error as Error).message); }
@@ -661,7 +671,7 @@ export default function App() {
   async function signOut() {
     try { await api("/api/v1/auth/logout", {method: "POST"}); }
     finally {
-      window.sessionStorage.removeItem("policy-review-consent");
+      if (account) window.sessionStorage.removeItem(consentStorageKey(account.id));
       setConsentAccepted(false); setConsents({});
       resetAuthenticatedState();
     }
@@ -670,7 +680,8 @@ export default function App() {
   async function acceptConsent(event: FormEvent) {
     event.preventDefault();
     if (!CONSENT_ITEMS.every((item) => consents[item.key])) return;
-    window.sessionStorage.setItem("policy-review-consent", CONSENT_VERSION);
+    if (!account) return;
+    window.sessionStorage.setItem(consentStorageKey(account.id), CONSENT_VERSION);
     setConsentAccepted(true);
     setMessage("声明已确认，可以上传 PDF 开始检视");
     await refresh();
