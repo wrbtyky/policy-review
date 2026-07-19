@@ -3,7 +3,7 @@ name: CI
 on:
   pull_request:
   push:
-    branches: [main, "agent/**"]
+    branches: [main]
 
 permissions:
   contents: read

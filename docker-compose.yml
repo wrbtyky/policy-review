@@ -218,10 +218,15 @@ services:
         VITE_BASE_URL: "${VITE_BASE_URL:-/}"
         VITE_API_BASE: "${VITE_API_BASE:-/api/v1}"
     restart: unless-stopped
+    user: "101:101"
+    read_only: true
+    cap_drop: ["ALL"]
     security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16777216,mode=0700,uid=101,gid=101
     pids_limit: 128
     healthcheck:
-      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1/"]
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8080/"]
       interval: 15s
       timeout: 5s
       retries: 5

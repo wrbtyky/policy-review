@@ -53,6 +53,12 @@ def main() -> int:
         "HERMES_SERVICE_TOKEN",
     }
     assert not environments["caddy"] & caddy_forbidden
+
+    web = services["web"]
+    assert web.get("user") == "101:101"
+    assert web.get("read_only") is True
+    assert "ALL" in (web.get("cap_drop") or [])
+    assert any("127.0.0.1:8080" in item for item in web["healthcheck"]["test"])
     print("Compose secret isolation check passed.")
     return 0
 
