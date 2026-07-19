@@ -1,4 +1,4 @@
-# 衡见 · 保单检视 v0.6.1
+# 衡见 · 保单检视 v0.6.2
 
 这是一个移动端优先的保单 PDF 解析、人工校验和报告系统。基础流程完全不依赖 AI：营销员可以在手机、iPad 或电脑上传加密 PDF，核对保单字段，然后导出 PDF、长图或离线 HTML。
 
@@ -14,17 +14,19 @@ AI 深度解读默认关闭，是以后可按授权启用的可选能力。Herme
 - 导出 AES-256 密码 PDF、未加密长图、AES-GCM 加密离线 HTML；不设密码时会明确提示风险。
 - 原 PDF 使用内存临时盘，超时、失败或处理完成后清理；结构化资料最长保留 7 天。
 - 单营销员登录、可选 TOTP、敏感接口禁止浏览器缓存。
-- 可选连接 `/home/ubuntu/hermes-workspaces/customers`，人工确认同名客户后归档 `保单检视.md`，并同步 Nowledge Mem。
+- 可选连接 `/srv/hermes/customers`，人工确认同名客户后归档 `保单检视.md`，并同步 Nowledge Mem。
 - Docker Compose 部署 PostgreSQL、API、Worker、PWA 和 Caddy；Redis 已移除。
 - GitHub Actions 自动测试、密钥与漏洞扫描、构建私有 GHCR 镜像；生产只按镜像摘要部署，不使用 `latest`。
 - restic 对备份先在服务器本地加密，再复制到 Cloudflare R2；两处都最长保留 7 天。
 
-## 你的生产环境
+## 部署参数示例
 
-- 服务器：`ubuntu@43.162.107.129`
-- Cloudflare 区域：`selfeve.com`
-- 系统域名：`review.selfeve.com`
-- 现有 `www.selfeve.com` 不需要修改。
+下面全部是占位示例。真实服务器地址、账号、域名和客户目录只填写在服务器的 `.env.production` 及 GitHub Actions Secrets 中，不提交到仓库。
+
+- 服务器：`YOUR_SSH_USER@YOUR_SERVER_IP`
+- Cloudflare 区域：`example.com`
+- 系统域名：`review.example.com`
+- 现有 `www.example.com` 不需要修改。
 - 公网 80 已由 Hermes 的系统 Caddy 占用；本系统保留它，只使用公网 443，并把内部 HTTP 绑定到 `127.0.0.1:18080`。
 
 第一次部署、从旧版升级、GitHub 私库、GHCR、受限 SSH、R2 备份、恢复与回滚，请完全按照 [零代码经验部署手册](docs/DEPLOYMENT_ZH.md) 操作。
@@ -38,8 +40,8 @@ cd /opt/policy-review
 sudo docker compose --env-file .env.production ps
 sudo docker compose --env-file .env.production logs --tail=100 api worker
 sudo docker compose --env-file .env.production config --quiet
-curl -fsS https://review.selfeve.com/api/health/live
-curl -fsS https://review.selfeve.com/api/health/ready
+curl -fsS https://review.example.com/api/health/live
+curl -fsS https://review.example.com/api/health/ready
 ```
 
 不要执行 `docker compose down -v`；`-v` 会删除数据库卷。
@@ -79,9 +81,10 @@ npm run dev
 
 - [零代码经验部署、升级、备份、恢复与回滚](docs/DEPLOYMENT_ZH.md)
 - [Hermes 客户资料与可选 AI 集成](docs/HERMES_INTEGRATION_ZH.md)
+- [v0.6.2 发布说明](docs/RELEASE_0.6.2_ZH.md)
 - [v0.6.1 发布说明](docs/RELEASE_0.6.1_ZH.md)
 - [v0.6.0 安全升级说明](docs/RELEASE_0.6.0_ZH.md)
 - [私密真实报告回归测试](docs/PRIVATE_REGRESSION_ZH.md)
 - [当前实施状态](IMPLEMENTATION_STATUS.md)
 
-`docs/HOTFIX_*.md` 是旧版本的历史记录，不再作为当前部署步骤。新部署和升级都只看 v0.6.1 文档。
+`docs/HOTFIX_*.md` 是旧版本的历史记录，不再作为当前部署步骤。新部署和升级都只看 v0.6.2 文档。

@@ -5,7 +5,7 @@
 同步成功后，以客户“示例客户”为例，会得到：
 
 ```text
-/home/ubuntu/hermes-workspaces/customers/示例客户/
+/srv/hermes/customers/示例客户/
 ├── 基本信息.md                 原文件保留，只增加一段“同时读取保单检视”的链接
 ├── 保单检视.md                 完整、已审核的保单资料
 ├── 保单检视.safe.md            不含姓名、保单号和完整金额的安全摘要
@@ -26,11 +26,11 @@
 在 Windows PowerShell 中执行：
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.5.0-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\policy-review-v0.5.0-SHA256.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.5.0-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\policy-review-v0.5.0-SHA256.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
-出现密码提示时，输入服务器 `ubuntu` 账号密码。输入时屏幕不显示字符是正常现象。
+出现密码提示时，输入服务器 `YOUR_SSH_USER` 账号密码。输入时屏幕不显示字符是正常现象。
 
 ## 第 2 步：服务器校验升级包
 
@@ -54,19 +54,19 @@ policy-review-v0.5.0-source.zip: OK
 本次没有数据库迁移，但升级前仍建议做一次数据库备份：
 
 ```bash
-mkdir -p /home/ubuntu/policy-review-backups
+mkdir -p /home/YOUR_SSH_USER/policy-review-backups
 cd /opt/policy-review
 
 sudo docker compose --env-file .env.production exec -T postgres \
   pg_dump -U policy_review -d policy_review \
-  > /home/ubuntu/policy-review-backups/before-v050-$(date +%Y%m%d-%H%M%S).sql
+  > /home/YOUR_SSH_USER/policy-review-backups/before-v050-$(date +%Y%m%d-%H%M%S).sql
 ```
 
 如果准备先用“示例客户”测试，再单独备份这个客户目录：
 
 ```bash
-tar -czf /home/ubuntu/policy-review-backups/示例客户-before-v050-$(date +%Y%m%d-%H%M%S).tar.gz \
-  -C /home/ubuntu/hermes-workspaces/customers 示例客户
+tar -czf /home/YOUR_SSH_USER/policy-review-backups/示例客户-before-v050-$(date +%Y%m%d-%H%M%S).tar.gz \
+  -C /srv/hermes/customers 示例客户
 ```
 
 这些备份含有客户资料，请妥善保管并在确认升级稳定后按你的保留规则删除。
@@ -80,7 +80,7 @@ sudo unzip -o /tmp/policy-review-v0.5.0-source.zip -d /opt/policy-review
 sudo chown -R "$(id -u):$(id -g)" /opt/policy-review
 ```
 
-这一步不会修改 `/home/ubuntu/hermes-workspaces/customers`。
+这一步不会修改 `/srv/hermes/customers`。
 
 ## 第 5 步：确认 Nowledge Mem 正常
 
@@ -120,7 +120,7 @@ HERMES_BASE_URL=http://host.docker.internal:8788
 
 ```text
 HERMES_CRM_SERVICE_TOKEN=把第6步生成的64位字符粘贴到这里
-HERMES_CUSTOMERS_HOST_DIR=/home/ubuntu/hermes-workspaces/customers
+HERMES_CUSTOMERS_HOST_DIR=/srv/hermes/customers
 HERMES_BRIDGE_UID=1000
 HERMES_BRIDGE_GID=1000
 HERMES_BRIDGE_BIND_HOST=172.17.0.1
@@ -137,9 +137,9 @@ NOWLEDGE_MEM_TIMEOUT_SECONDS=8
 逐行执行：
 
 ```bash
-id -u ubuntu
-id -g ubuntu
-test -d /home/ubuntu/hermes-workspaces/customers && echo "客户目录正常"
+id -u "$USER"
+id -g "$USER"
+test -d /srv/hermes/customers && echo "客户目录正常"
 ip -4 address show docker0 | grep 172.17.0.1
 ```
 
@@ -189,7 +189,7 @@ sudo docker compose --env-file .env.production exec -T api python -c \
 最后检查网站版本：
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 echo
 ```
 
@@ -200,7 +200,7 @@ echo
 
 ## 第 11 步：在网页中实际同步“示例客户”
 
-1. 打开 `https://review.selfeve.com`，重新阅读并勾选新版隐私声明。
+1. 打开 `https://review.example.com`，重新阅读并勾选新版隐私声明。
 2. 打开已经确认的示例客户保单检视报告。
 3. 滚动到最下方“HERMES 客户资料”。
 4. 点击搜索候选客户。
@@ -213,7 +213,7 @@ echo
 服务器执行：
 
 ```bash
-find /home/ubuntu/hermes-workspaces/customers/示例客户 \
+find /srv/hermes/customers/示例客户 \
   -maxdepth 3 -type f -printf '%P\n' | sort
 ```
 
@@ -230,7 +230,7 @@ find /home/ubuntu/hermes-workspaces/customers/示例客户 \
 
 ```bash
 grep -h '"memoryStatus"' \
-  /home/ubuntu/hermes-workspaces/customers/示例客户/.policy-review-sync/reviews/*.json
+  /srv/hermes/customers/示例客户/.policy-review-sync/reviews/*.json
 ```
 
 正常结果包含：
@@ -284,7 +284,7 @@ sudo docker compose --env-file .env.production up -d --build api
 系统不会自动建客户。先确认客户目录确实存在：
 
 ```bash
-test -d /home/ubuntu/hermes-workspaces/customers/示例客户 && echo "存在"
+test -d /srv/hermes/customers/示例客户 && echo "存在"
 ```
 
 ### 报错“客户文件写入被安全策略拒绝”

@@ -17,8 +17,8 @@ ls -lh "$BACKUP"
 ## 2. 在 Windows PowerShell 上传
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.1.5-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.1.5-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
 ## 3. 在服务器校验并升级
@@ -50,7 +50,7 @@ sudo docker compose --env-file .env.production up -d
 ## 4. 检查版本
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 必须包含：

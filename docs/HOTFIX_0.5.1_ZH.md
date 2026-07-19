@@ -18,8 +18,8 @@
 ## 1. Windows 上传
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.5.1-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\policy-review-v0.5.1-SHA256.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.5.1-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\policy-review-v0.5.1-SHA256.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
 ## 2. 服务器校验并覆盖
@@ -70,7 +70,7 @@ sudo docker compose --env-file .env.production up -d --build \
 
 ```bash
 REVIEW_FILE=$(ls -t \
-  /home/ubuntu/hermes-workspaces/customers/示例客户/.policy-review-sync/reviews/review_*.json \
+  /srv/hermes/customers/示例客户/.policy-review-sync/reviews/review_*.json \
   | head -n 1)
 
 REVIEW_ID=$(basename "$REVIEW_FILE" .json)

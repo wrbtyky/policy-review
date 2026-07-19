@@ -24,8 +24,8 @@ ls -lh "$BACKUP"
 ## 第 2 步：在 Windows PowerShell 上传修复包
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.1.1-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.1.1-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
 连接时由你自己输入服务器密码。
@@ -70,7 +70,7 @@ sudo docker compose --env-file .env.production ps -a
 ## 第 6 步：检查版本
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 返回内容中的版本必须是：
@@ -82,7 +82,7 @@ curl -fsS https://review.selfeve.com/api/health
 ## 第 7 步：让浏览器加载新前端
 
 - Windows：打开系统后按 `Ctrl+F5`；
-- iPhone/iPad：关闭该网页的所有标签，再重新打开完整地址 `https://review.selfeve.com`；
+- iPhone/iPad：关闭该网页的所有标签，再重新打开完整地址 `https://review.example.com`；
 - 如果仍显示旧页面，先用无痕/隐私窗口打开验证；安装到主屏幕的旧 PWA 可先删除，再重新添加。
 
 新版本点击导出后会立即显示“正在生成…”。桌面浏览器会开始下载；iPhone/iPad 会打开预览页，可使用系统“分享”或“存储到文件”。

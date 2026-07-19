@@ -25,8 +25,8 @@ ls -lh "$BACKUP"
 在 Windows PowerShell 执行：
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.2.1-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.2.1-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
 ## 第三步：校验升级包
@@ -60,7 +60,7 @@ sudo docker compose --env-file .env.production up -d
 ## 第五步：检查运行状态
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 结果应包含：
@@ -89,7 +89,7 @@ crontab -l
 ## 第六步：刷新网页
 
 - Windows 浏览器按 `Ctrl+F5`。
-- iPhone 或 iPad 关闭旧网页标签后重新打开 `https://review.selfeve.com`。
+- iPhone 或 iPad 关闭旧网页标签后重新打开 `https://review.example.com`。
 - 登录后应先看到“使用前请确认”，三项全部勾选后才能进入上传页面。
 
 ## 重要说明

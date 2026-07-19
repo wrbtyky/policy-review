@@ -17,8 +17,8 @@
 在 Windows PowerShell 执行：
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.4.1-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\policy-review-v0.4.1-SHA256.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.4.1-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\policy-review-v0.4.1-SHA256.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
 服务器密码按提示自行输入。
@@ -55,7 +55,7 @@ sudo docker compose --env-file .env.production up -d --build api
 ## 三、验证
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 echo
 ```
 

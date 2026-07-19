@@ -15,7 +15,7 @@
 以下命令分为两处执行：
 
 - 标有“Windows PowerShell”的命令，在您自己的 Windows 电脑运行。
-- 标有“服务器”的命令，在登录 `ubuntu@43.162.107.129` 后运行。
+- 标有“服务器”的命令，在登录 `YOUR_SSH_USER@YOUR_SERVER_IP` 后运行。
 
 每个代码框一次复制一整段即可。任何一步出现红色报错，请先停下，不要继续执行下一步。
 
@@ -24,7 +24,7 @@
 登录服务器：
 
 ```powershell
-ssh ubuntu@43.162.107.129
+ssh YOUR_SSH_USER@YOUR_SERVER_IP
 ```
 
 系统提示密码时，输入服务器密码。输入过程中屏幕不会显示星号，这是正常现象，输入完按回车。
@@ -46,8 +46,8 @@ ls -lh "$BACKUP"
 先不要关闭刚才的服务器窗口。再打开一个新的 Windows PowerShell 窗口，运行：
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.3.0-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.3.0-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
 系统再次询问密码时，输入服务器密码。
@@ -90,7 +90,7 @@ sudo docker compose --env-file .env.production up -d
 在服务器运行：
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 结果中应包含：
@@ -111,7 +111,7 @@ sudo docker compose --env-file .env.production ps
 
 ## 第六步：刷新浏览器缓存
 
-- Windows 浏览器打开 `https://review.selfeve.com`，按 `Ctrl+F5`。
+- Windows 浏览器打开 `https://review.example.com`，按 `Ctrl+F5`。
 - iPhone 或 iPad 请关闭原网页标签，再重新打开网站。
 - 如果把网站添加到了主屏幕，请完全关闭该 PWA 后再打开。
 

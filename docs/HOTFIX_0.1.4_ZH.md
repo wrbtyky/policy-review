@@ -28,11 +28,11 @@ ls -lh "$BACKUP"
 ## 2. 在 Windows PowerShell 上传文件
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.1.4-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.1.4-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
-出现密码提示后输入服务器账号 `ubuntu` 的密码。
+出现密码提示后输入服务器账号 `YOUR_SSH_USER` 的密码。
 
 ## 3. 在服务器校验升级包
 
@@ -66,7 +66,7 @@ sudo docker compose --env-file .env.production ps -a
 ## 5. 检查版本
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 返回结果必须包含：
@@ -78,7 +78,7 @@ curl -fsS https://review.selfeve.com/api/health
 ## 6. 手机和电脑加载新界面
 
 - Windows：打开网站后按 `Ctrl+F5`；
-- iPhone/iPad：关闭网站的所有旧标签页，再打开 `https://review.selfeve.com`；
+- iPhone/iPad：关闭网站的所有旧标签页，再打开 `https://review.example.com`；
 - 安装过主屏幕 PWA 且仍显示旧版时，删除旧 PWA 后重新添加。
 
 新界面顶部有“保单结构、家庭成员、缴费计划、保单清单”四个入口。手机上的宽表格可以直接左右滑动；每个险种明细可以点击标题折叠或展开。
