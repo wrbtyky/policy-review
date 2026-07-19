@@ -58,6 +58,9 @@ jobs:
         uses: gitleaks/gitleaks-action@v2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_CONFIG: gitleaks.toml
+          GITLEAKS_ENABLE_COMMENTS: "false"
+          GITLEAKS_VERSION: 8.30.1
       - uses: aquasecurity/trivy-action@v0.36.0
         with:
           scan-type: fs
@@ -107,6 +110,5 @@ jobs:
           API_ID=$(docker compose --env-file .env.production.example ps -q api)
           test "$(docker inspect --format '{{.Config.User}}' "$API_ID")" = "10001:10001"
           test "$(docker inspect --format '{{.HostConfig.ReadonlyRootfs}}' "$API_ID")" = "true"
-          docker cp scripts/smoke_api_in_container.py "$API_ID":/tmp/smoke_api_in_container.py
           docker compose --env-file .env.production.example exec -T api \
-            python /tmp/smoke_api_in_container.py
+            python - < scripts/smoke_api_in_container.py
