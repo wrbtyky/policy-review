@@ -142,8 +142,33 @@ def test_integration_requires_dedicated_crm_token() -> None:
         hermes_crm_service_token=None,
     )
 
-    with pytest.raises(RuntimeError, match="HERMES_CRM_SERVICE_TOKEN"):
+    with pytest.raises(RuntimeError, match="CRM integration needs"):
         unsafe.validate_for_startup(component="worker")
+
+
+def test_settings_repr_never_contains_credentials() -> None:
+    settings = replace(
+        get_settings(),
+        database_url="postgresql://secret-database-password@example.invalid/app",
+        admin_password="secret-admin-password",
+        session_secret="secret-session-key",
+        hermes_crm_service_token="secret-crm-token",
+        hermes_account_connectors={
+            "friend": {
+                "base_url": "https://friend.example.invalid",
+                "service_token": "secret-friend-token",
+            }
+        },
+    )
+    rendered = repr(settings)
+    for secret in (
+        "secret-database-password",
+        "secret-admin-password",
+        "secret-session-key",
+        "secret-crm-token",
+        "secret-friend-token",
+    ):
+        assert secret not in rendered
 
 
 def test_reading_settings_does_not_create_runtime_directories(

@@ -399,6 +399,7 @@ def auth_register(
             AccountInvitation.expires_at >= now,
         )
         .values(used_at=now, used_by_id=account.id)
+        .execution_options(synchronize_session=False)
     ).rowcount
     if claimed != 1:
         db.rollback()
@@ -452,6 +453,8 @@ def admin_update_account(
         raise HTTPException(status_code=404, detail="账号不存在")
     if account.role == "admin" or account.id == admin.account_id:
         raise HTTPException(status_code=409, detail="不能停用管理员账号")
+    if account.deletion_requested_at:
+        raise HTTPException(status_code=409, detail="账号正在删除，不能重新启用或修改状态")
     if account.is_active != payload.is_active:
         account.is_active = payload.is_active
         account.session_version += 1
@@ -508,6 +511,21 @@ def admin_assign_hermes_connector(
         and connector_key not in config.hermes_account_connectors
     ):
         raise HTTPException(status_code=404, detail="该 Hermes 连接尚未在服务器安全配置文件中定义")
+    if connector_key:
+        already_assigned = (
+            db.query(UserAccount)
+            .filter(
+                UserAccount.hermes_connector_key == connector_key,
+                UserAccount.id != account.id,
+                UserAccount.deleted_at.is_(None),
+            )
+            .first()
+        )
+        if already_assigned:
+            raise HTTPException(
+                status_code=409,
+                detail="该 Hermes 连接已分配给其他账号，不能共享",
+            )
     source = _integration_source(account.id)
     active_link = (
         db.query(IntegrationLink)
@@ -684,6 +702,7 @@ def auth_reset_password(
             AccountInvitation.expires_at >= now,
         )
         .values(used_at=now, used_by_id=account.id)
+        .execution_options(synchronize_session=False)
     ).rowcount
     if claimed != 1:
         db.rollback()
@@ -713,6 +732,8 @@ def admin_create_password_reset(
     account = db.get(UserAccount, account_id)
     if not account or account.role != "tester" or account.deleted_at:
         raise HTTPException(status_code=404, detail="测试账号不存在")
+    if not account.is_active or account.deletion_requested_at:
+        raise HTTPException(status_code=409, detail="请先启用账号，再生成密码重置链接")
     now = datetime.now(UTC)
     db.execute(
         update(AccountInvitation)
@@ -783,7 +804,7 @@ def ai_status(
 def activate_ai_license(
     payload: AILicenseActivate,
     actor: AuthActor,
-    _: AdminPrincipal,
+    admin: AdminPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
@@ -820,6 +841,7 @@ def activate_ai_license(
     db.add(grant)
     db.add(
         AuditEvent(
+            account_id=admin.account_id,
             event_type="ai.license.activated",
             actor=actor,
             entity_id=grant.id,

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
 
@@ -56,15 +56,15 @@ def _bool(name: str, default: bool = False) -> bool:
 @dataclass(frozen=True)
 class Settings:
     env: str
-    database_url: str
+    database_url: str = field(repr=False)
     temp_dir: Path
     output_dir: Path
     allowed_origins: tuple[str, ...]
     auth_disabled: bool
     admin_username: str
-    admin_password: str
-    session_secret: str
-    totp_secret: str | None
+    admin_password: str = field(repr=False)
+    session_secret: str = field(repr=False)
+    totp_secret: str | None = field(repr=False)
     job_ttl_minutes: int
     max_upload_files: int
     max_pdf_bytes: int
@@ -78,7 +78,7 @@ class Settings:
     integration_enabled: bool
     ai_feature_enabled: bool
     ai_entitlements: frozenset[str]
-    ai_license_secret: str | None
+    ai_license_secret: str | None = field(repr=False)
     openai_model: str
     openai_reasoning_effort: str
     openai_zdr_approved: bool
@@ -86,9 +86,9 @@ class Settings:
     hermes_base_url: str | None
     hermes_model_gateway_url: str | None
     hermes_model_timeout_seconds: int
-    hermes_service_token: str | None
-    hermes_crm_service_token: str | None
-    hermes_account_connectors: dict[str, dict[str, str]]
+    hermes_service_token: str | None = field(repr=False)
+    hermes_crm_service_token: str | None = field(repr=False)
+    hermes_account_connectors: dict[str, dict[str, str]] = field(repr=False)
 
     @property
     def ai_enabled(self) -> bool:
@@ -163,12 +163,16 @@ class Settings:
                         "OPENAI_REASONING_EFFORT must remain medium unless explicitly approved"
                     )
         if self.integration_enabled:
-            if not self.hermes_base_url:
-                errors.append("HERMES_BASE_URL must be configured when CRM integration is enabled")
-            if not self.hermes_crm_service_token or len(self.hermes_crm_service_token) < 32:
+            default_connector_ready = bool(
+                self.hermes_base_url
+                and self.hermes_crm_service_token
+                and len(self.hermes_crm_service_token) >= 32
+            )
+            if not default_connector_ready and not self.hermes_account_connectors:
                 errors.append(
-                    "HERMES_CRM_SERVICE_TOKEN must contain at least 32 characters "
-                    "when CRM integration is enabled"
+                    "CRM integration needs either the default HERMES_BASE_URL plus a "
+                    "32+ character HERMES_CRM_SERVICE_TOKEN, or at least one "
+                    "HERMES_ACCOUNT_CONNECTORS_JSON entry"
                 )
         if errors:
             raise RuntimeError("Unsafe production configuration: " + "; ".join(errors))

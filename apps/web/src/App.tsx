@@ -618,30 +618,38 @@ export default function App() {
   }
 
   async function toggleTester(item: AdminAccount) {
-    await api(`/api/v1/admin/accounts/${item.id}`, {
-      method: "PATCH", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({is_active: !item.isActive}),
-    });
-    await loadAdminSettings();
+    try {
+      await api(`/api/v1/admin/accounts/${item.id}`, {
+        method: "PATCH", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({is_active: !item.isActive}),
+      });
+      await loadAdminSettings();
+    } catch (error) { setMessage((error as Error).message); }
   }
 
   async function makeResetLink(item: AdminAccount) {
-    const created = await api<{resetUrl: string}>(`/api/v1/admin/accounts/${item.id}/password-reset`, {method: "POST"});
-    setShareLink(`${window.location.origin}${created.resetUrl}`);
+    try {
+      const created = await api<{resetUrl: string}>(`/api/v1/admin/accounts/${item.id}/password-reset`, {method: "POST"});
+      setShareLink(`${window.location.origin}${created.resetUrl}`);
+    } catch (error) { setMessage((error as Error).message); }
   }
 
   async function assignConnector(item: AdminAccount, connectorKey: string) {
-    await api(`/api/v1/admin/accounts/${item.id}/hermes-connector`, {
-      method: "PUT", headers: {"Content-Type": "application/json"},
-      body: JSON.stringify({connector_key: connectorKey || null}),
-    });
-    await loadAdminSettings();
+    try {
+      await api(`/api/v1/admin/accounts/${item.id}/hermes-connector`, {
+        method: "PUT", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({connector_key: connectorKey || null}),
+      });
+      await loadAdminSettings();
+    } catch (error) { setMessage((error as Error).message); }
   }
 
   async function deleteTester(item: AdminAccount) {
     if (!window.confirm(`确认删除测试账号“${item.displayName}”及其全部客户检视？`)) return;
-    await api(`/api/v1/admin/accounts/${item.id}`, {method: "DELETE"});
-    await loadAdminSettings();
+    try {
+      await api(`/api/v1/admin/accounts/${item.id}`, {method: "DELETE"});
+      await loadAdminSettings();
+    } catch (error) { setMessage((error as Error).message); }
   }
 
   async function copyShareLink() {
@@ -691,7 +699,7 @@ export default function App() {
     {showAccountSettings && <section className="account-settings">
       <div className="workbench-heading"><span>ACCOUNT SECURITY</span><h3>{isAdmin ? "测试账号与独立 Hermes" : "我的账号"}</h3><p>{isAdmin ? "管理员只管理账号状态和连接归属，默认不查看测试者的客户内容。每个账号必须单独绑定 Hermes；未绑定时没有导入入口。" : "你只能访问自己上传的客户资料；账号默认不连接管理员的 Hermes。"}</p></div>
       {!isAdmin && <><form className="password-form" onSubmit={changePassword}><label>当前密码<input type="password" required value={passwordForm.current} onChange={(event) => setPasswordForm({...passwordForm, current: event.target.value})} /></label><label>新密码（至少 12 位）<input type="password" required minLength={12} value={passwordForm.next} onChange={(event) => setPasswordForm({...passwordForm, next: event.target.value})} /></label><button>修改密码</button></form><button className="delete-account" onClick={deleteOwnAccount}>删除我的账号和全部检视</button></>}
-      {isAdmin && <><form className="invite-form" onSubmit={createInvitation}><label>邀请备注<input value={inviteLabel} onChange={(event) => setInviteLabel(event.target.value)} placeholder="例如：张先生测试" /></label><button>生成 7 天一次性邀请链接</button></form>{shareLink && <div className="share-link"><input readOnly value={shareLink} /><button onClick={copyShareLink}>复制链接</button></div>}<div className="account-list">{adminAccounts.filter((item) => item.role !== "admin").map((item) => <article key={item.id}><div><b>{item.displayName}</b><span>@{item.username} · {item.customerCount} 位客户 · {item.isActive ? "可登录" : item.deletedAt ? "已删除" : "已停用"}</span></div>{!item.deletedAt && <><label>独立 Hermes<select value={item.hermesConnectorKey || ""} onChange={(event) => void assignConnector(item, event.target.value)}><option value="">未连接（不会显示导入入口）</option>{connectorOptions.filter((option) => option.kind === "account").map((option) => <option key={option.key} value={option.key}>{option.key}</option>)}</select></label><button onClick={() => void toggleTester(item)}>{item.isActive ? "停用账号" : "重新启用"}</button><button onClick={() => void makeResetLink(item)}>生成重置链接</button><button className="danger" onClick={() => void deleteTester(item)}>删除账号</button></>}</article>)}</div><div className="invitation-list"><b>最近邀请</b>{adminInvitations.slice(0, 8).map((item) => <span key={item.id}>{item.label || "未命名邀请"} · {item.status}</span>)}</div></>}
+      {isAdmin && <><form className="invite-form" onSubmit={createInvitation}><label>邀请备注<input value={inviteLabel} onChange={(event) => setInviteLabel(event.target.value)} placeholder="例如：张先生测试" /></label><button>生成 7 天一次性邀请链接</button></form>{shareLink && <div className="share-link"><input readOnly value={shareLink} /><button onClick={copyShareLink}>复制链接</button></div>}<div className="account-list">{adminAccounts.filter((item) => item.role !== "admin").map((item) => <article key={item.id}><div><b>{item.displayName}</b><span>@{item.username} · {item.customerCount} 位客户 · {item.isActive ? "可登录" : item.deletedAt ? "已删除" : "已停用"}</span></div>{!item.deletedAt && <><label>独立 Hermes<select value={item.hermesConnectorKey || ""} onChange={(event) => void assignConnector(item, event.target.value)}><option value="">未连接（不会显示导入入口）</option>{connectorOptions.filter((option) => option.kind === "account").map((option) => <option key={option.key} value={option.key}>{option.key}</option>)}</select></label><button onClick={() => void toggleTester(item)}>{item.isActive ? "停用账号" : "重新启用"}</button>{item.isActive && <button onClick={() => void makeResetLink(item)}>生成重置链接</button>}<button className="danger" onClick={() => void deleteTester(item)}>删除账号</button></>}</article>)}</div><div className="invitation-list"><b>最近邀请</b>{adminInvitations.slice(0, 8).map((item) => <span key={item.id}>{item.label || "未命名邀请"} · {item.status}</span>)}</div></>}
     </section>}
     {showAgent && <form className="agent-settings" onSubmit={saveAgent}>
       <div><span className="eyebrow">REPORT IDENTITY</span><h3>报告顾问信息</h3><p>保存后会进入 PDF、长图与加密离线 HTML。</p></div>

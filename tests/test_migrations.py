@@ -41,6 +41,41 @@ def test_initial_migration_round_trip(tmp_path, monkeypatch) -> None:
             connection.execute(text("select version_num from alembic_version")).scalar_one()
             == EXPECTED_REVISION
         )
+        # v0.6.2 does not send account_id. Keep database defaults for one release
+        # so rolling the application containers back does not break new inserts.
+        connection.execute(
+            text(
+                "INSERT INTO customers "
+                "(id, name, source_system, created_at, updated_at) "
+                "VALUES ('legacy-customer', '旧版写入', 'local', "
+                "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        )
+        connection.execute(
+            text(
+                "INSERT INTO review_jobs "
+                "(id, status, progress, message, files_json, temp_dir, created_at, expires_at) "
+                "VALUES ('legacy-job', 'awaiting_password', 0, '等待', '[]', '/tmp/legacy', "
+                "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)"
+            )
+        )
+        owners = connection.execute(
+            text(
+                "SELECT account_id FROM customers WHERE id='legacy-customer' "
+                "UNION ALL SELECT account_id FROM review_jobs WHERE id='legacy-job'"
+            )
+        ).scalars().all()
+        assert owners == ["00000000-0000-4000-8000-000000000001"] * 2
+        connection.rollback()
+
+    inspector = inspect(engine)
+    for table in ("customers", "review_jobs", "agent_profiles", "deletion_jobs"):
+        account_column = next(
+            item for item in inspector.get_columns(table) if item["name"] == "account_id"
+        )
+        assert "00000000-0000-4000-8000-000000000001" in str(
+            account_column["default"]
+        )
 
     # The checked-in migration must represent the current SQLAlchemy metadata.
     command.check(config)
