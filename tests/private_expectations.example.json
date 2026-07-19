@@ -1,0 +1,21 @@
+{
+  "summary": {
+    "policy_count": 1,
+    "applicant_only": 0,
+    "insured_only": 0,
+    "applicant_and_insured": 1,
+    "total_paid": 10000,
+    "cash_value": 8000,
+    "account_value": 0
+  },
+  "policies": {
+    "T000**0001": {
+      "product_name": "示例终身寿险",
+      "insured": "本人",
+      "effective_date": "2020-01-01"
+    }
+  },
+  "requiredPolicyNumbers": [
+    "T000**0001"
+  ]
+}

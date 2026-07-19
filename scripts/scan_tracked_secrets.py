@@ -11,7 +11,7 @@ import subprocess
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SKIP_PREFIXES = ("tests/",)
+SKIP_PREFIXES: tuple[str, ...] = ()
 SKIP_FILES = {".env.example", ".env.production.example"}
 PATTERNS = {
     "private-key": re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
@@ -19,7 +19,8 @@ PATTERNS = {
     "github-token": re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
     "assigned-secret": re.compile(
         r"(?m)^\s*(?:[A-Z0-9_]*(?:PASSWORD|SECRET|TOKEN|API_KEY))\s*=\s*"
-        r"(?!\s*$|\$|<|replace-|change-|把|第一|第二|第三)([^\s#]{16,})"
+        r"(?!\s*$|\$|<|replace-|change-|把|第一|第二|第三)"
+        r"(?:\"[^\"\r\n]{16,}\"|'[^'\r\n]{16,}'|[A-Za-z0-9_./+=-]{24,})\s*(?:#.*)?$"
     ),
 }
 

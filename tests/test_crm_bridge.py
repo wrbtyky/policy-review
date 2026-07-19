@@ -78,9 +78,10 @@ def test_bridge_writes_managed_files_without_overwriting_basic_info(tmp_path: Pa
     auth = {"Authorization": f"Bearer {TOKEN}"}
 
     with TestClient(app) as client:
-        assert (
-            client.get("/api/insurance-review/v1/customer-candidates?name=示例客户").status_code == 401
+        unauthenticated = client.get(
+            "/api/insurance-review/v1/customer-candidates?name=示例客户"
         )
+        assert unauthenticated.status_code == 401
         candidates = client.get(
             "/api/insurance-review/v1/customer-candidates?name=示例客户", headers=auth
         )

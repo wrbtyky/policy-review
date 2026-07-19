@@ -2,11 +2,15 @@ from __future__ import annotations
 
 import asyncio
 import hmac
+import logging
+import time
+from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
+from threading import Lock
 from uuid import uuid4
 
 from fastapi import (
@@ -23,6 +27,7 @@ from fastapi import (
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .ai_license import fingerprint, verify_license_key
@@ -83,6 +88,11 @@ from .services import (
 )
 
 CONSENT_VERSION = "privacy-v2"
+LOGIN_WINDOW_SECONDS = 10 * 60
+LOGIN_MAX_FAILURES = 5
+_login_failures: dict[str, list[float]] = defaultdict(list)
+_login_failure_lock = Lock()
+LOGGER = logging.getLogger("policy-review-api")
 
 try:
     APP_VERSION = package_version("policy-review")
@@ -106,13 +116,16 @@ async def lifespan(_: FastAPI):
             await sweeper
 
 
+settings = get_settings()
 app = FastAPI(
     title="保单检视 API",
     version=APP_VERSION,
     description="基础检视无需 AI；授权后可通过 Hermes 生成并人工确认深度解读。",
     lifespan=lifespan,
+    docs_url=None if settings.env == "production" else "/docs",
+    redoc_url=None if settings.env == "production" else "/redoc",
+    openapi_url=None if settings.env == "production" else "/openapi.json",
 )
-settings = get_settings()
 app.add_middleware(
     CORSMiddleware,
     allow_origins=list(settings.allowed_origins),
@@ -125,6 +138,7 @@ app.add_middleware(
 @app.middleware("http")
 async def security_guard(request: Request, call_next):
     config = get_settings()
+    request_id = request.headers.get("X-Request-ID") or str(uuid4())
     origin = request.headers.get("origin")
     if (
         config.env == "production"
@@ -132,8 +146,10 @@ async def security_guard(request: Request, call_next):
         and origin
         and origin not in config.allowed_origins
     ):
-        return JSONResponse(status_code=403, content={"detail": "请求来源不受信任"})
-    request_id = request.headers.get("X-Request-ID") or str(uuid4())
+        response = JSONResponse(status_code=403, content={"detail": "请求来源不受信任"})
+        response.headers["X-Request-ID"] = request_id
+        response.headers["Cache-Control"] = "no-store, private"
+        return response
     request.state.request_id = request_id
     upload_slot = False
     if request.method == "POST" and request.url.path == "/api/v1/review-jobs":
@@ -153,6 +169,14 @@ async def security_guard(request: Request, call_next):
                 return response
     try:
         response = await call_next(request)
+    except Exception:
+        LOGGER.error(
+            "request_id=%s method=%s path=%s status=500",
+            request_id,
+            request.method,
+            request.url.path,
+        )
+        raise
     finally:
         if upload_slot:
             semaphore.release()
@@ -163,6 +187,14 @@ async def security_guard(request: Request, call_next):
     if request.url.path.startswith("/api/"):
         response.headers["Cache-Control"] = "no-store, private"
         response.headers["Pragma"] = "no-cache"
+    if request.url.path not in {"/api/health/live", "/api/health/ready"}:
+        LOGGER.info(
+            "request_id=%s method=%s path=%s status=%s",
+            request_id,
+            request.method,
+            request.url.path,
+            response.status_code,
+        )
     return response
 
 
@@ -225,9 +257,28 @@ def auth_status(request: Request, config: Settings = Depends(get_settings)) -> d
 def auth_login(
     payload: LoginRequest,
     response: Response,
+    request: Request,
     config: Settings = Depends(get_settings),
 ):
-    login(payload, response, config)
+    client_key = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    with _login_failure_lock:
+        recent = [
+            value
+            for value in _login_failures[client_key]
+            if now - value <= LOGIN_WINDOW_SECONDS
+        ]
+        _login_failures[client_key] = recent
+        if len(recent) >= LOGIN_MAX_FAILURES:
+            raise HTTPException(status_code=429, detail="登录失败次数过多，请十分钟后重试")
+    try:
+        login(payload, response, config)
+    except HTTPException:
+        with _login_failure_lock:
+            _login_failures[client_key].append(now)
+        raise
+    with _login_failure_lock:
+        _login_failures.pop(client_key, None)
     return {"ok": True}
 
 
@@ -400,6 +451,21 @@ def get_review(review_id: str, db: Session = Depends(get_db)):
     return serialize_review(review)
 
 
+def _require_if_match(review: Review, value: str | None) -> None:
+    if not value:
+        raise HTTPException(status_code=428, detail="请刷新检视后重试")
+    normalized = value.strip()
+    if normalized.startswith("W/"):
+        normalized = normalized[2:].strip()
+    normalized = normalized.strip('"')
+    try:
+        revision = int(normalized)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail="If-Match 修订号格式不正确") from exc
+    if revision != review.revision:
+        raise HTTPException(status_code=409, detail="该检视已在其他页面更新，请刷新后再操作")
+
+
 @app.patch(
     "/api/v1/reviews/{review_id}/draft",
     response_model=ReviewResponse,
@@ -409,9 +475,10 @@ def patch_review(
     review_id: str,
     payload: ReviewPatch,
     actor: AuthActor,
+    if_match: str | None = Header(default=None, alias="If-Match"),
     db: Session = Depends(get_db),
 ):
-    review = db.get(Review, review_id)
+    review = db.query(Review).filter_by(id=review_id).with_for_update().one_or_none()
     if not review or review.status != "draft":
         raise HTTPException(status_code=409, detail="只能修改待确认的检视")
     values = payload.model_dump(exclude_unset=True, mode="json")
@@ -419,7 +486,9 @@ def patch_review(
     requested_schema = values.pop("schema_version", review.schema_version)
     if requested_schema != review.schema_version:
         raise HTTPException(status_code=409, detail="审核数据版本不兼容，请刷新页面后重试")
-    if requested_revision is not None and requested_revision != review.revision:
+    if requested_revision is None:
+        _require_if_match(review, if_match)
+    elif requested_revision != review.revision:
         raise HTTPException(status_code=409, detail="该检视已在其他页面更新，请刷新后再修改")
     if "customer_name" in values:
         name = str(values.pop("customer_name") or "").strip()
@@ -463,11 +532,13 @@ def resolve_review_issue(
     review_id: str,
     issue_index: int,
     actor: AuthActor,
+    if_match: str | None = Header(default=None, alias="If-Match"),
     db: Session = Depends(get_db),
 ):
-    review = db.get(Review, review_id)
+    review = db.query(Review).filter_by(id=review_id).with_for_update().one_or_none()
     if not review or review.status != "draft":
         raise HTTPException(status_code=409, detail="只能处理待确认检视的问题")
+    _require_if_match(review, if_match)
     issues = list(review.issues_json)
     if issue_index < 0 or issue_index >= len(issues):
         raise HTTPException(status_code=404, detail="问题不存在")
@@ -496,12 +567,18 @@ def resolve_review_issue(
     response_model=ReviewResponse,
     dependencies=[Depends(require_auth)],
 )
-def confirm_review(review_id: str, actor: AuthActor, db: Session = Depends(get_db)):
-    review = db.get(Review, review_id)
+def confirm_review(
+    review_id: str,
+    actor: AuthActor,
+    if_match: str | None = Header(default=None, alias="If-Match"),
+    db: Session = Depends(get_db),
+):
+    review = db.query(Review).filter_by(id=review_id).with_for_update().one_or_none()
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
     if review.status != "draft":
         raise HTTPException(status_code=409, detail="该检视已经确认，不能重复发布")
+    _require_if_match(review, if_match)
     try:
         (
             review.summary_json,
@@ -1096,11 +1173,20 @@ def sync_review(
     link = db.query(IntegrationLink).filter_by(customer_id=review.customer_id).one_or_none()
     if not link:
         raise HTTPException(status_code=409, detail="请先由营销员确认 Hermes 客户关联")
-    attempt = db.query(SyncAttempt).filter_by(idempotency_key=review.snapshot_id).one_or_none()
+    attempt = (
+        db.query(SyncAttempt)
+        .filter_by(idempotency_key=review.snapshot_id)
+        .with_for_update()
+        .one_or_none()
+    )
     if attempt and attempt.status == "withdrawn":
         raise HTTPException(status_code=409, detail="该审核快照已经撤回，不能用同一快照再次同步")
     if attempt and attempt.status == "synced":
         _refresh_external_sync_status(attempt, config, db)
+        return _sync_response(attempt)
+    if attempt and attempt.status in {"pending", "syncing"}:
+        if attempt.external_review_id:
+            _refresh_external_sync_status(attempt, config, db)
         return _sync_response(attempt)
     attempt = attempt or SyncAttempt(
         review_id=review.id,
@@ -1113,7 +1199,18 @@ def sync_review(
     attempt.withdrawal_status = "not_requested"
     attempt.error_code = None
     db.add(attempt)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        # A second click can race between the initial SELECT and INSERT. The
+        # snapshot ID is the idempotency key, so return the winner's attempt.
+        db.rollback()
+        winner = (
+            db.query(SyncAttempt).filter_by(idempotency_key=review.snapshot_id).one_or_none()
+        )
+        if winner is None:
+            raise
+        return _sync_response(winner)
     try:
         connector = _connector(config)
         external_id = connector.append_review(

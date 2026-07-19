@@ -104,9 +104,9 @@ class HermesConnector(CustomerRepository, ReviewRepository):
     """Adapter for the versioned Hermes contract; disabled until phase-two configuration."""
 
     def __init__(self, settings: Settings):
-        service_token = settings.hermes_crm_service_token or settings.hermes_service_token
+        service_token = settings.hermes_crm_service_token
         if not settings.hermes_base_url or not service_token:
-            raise IntegrationUnavailable("Hermes 地址或服务令牌尚未配置")
+            raise IntegrationUnavailable("Hermes 地址或独立 CRM 服务令牌尚未配置")
         self.base_url = settings.hermes_base_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {service_token}"}
 

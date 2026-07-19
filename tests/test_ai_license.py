@@ -3,7 +3,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 from app.ai_license import issue_license_key, verify_license_key
 
-SECRET = "test-only-key-not-a-production-secret"
+SECRET = "unit-test-only-" + ("0123456789abcdef" * 2)
 
 
 def test_signed_license_is_boundable_and_tamper_evident() -> None:

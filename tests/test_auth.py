@@ -4,8 +4,10 @@ import pyotp
 import pytest
 from app.auth import _verify, login
 from app.config import get_settings
+from app.main import _login_failures, app
 from app.schemas import LoginRequest
 from fastapi import HTTPException, Response
+from fastapi.testclient import TestClient
 
 
 def auth_settings(**changes):
@@ -44,3 +46,23 @@ def test_login_rejects_wrong_password_and_checks_totp() -> None:
         settings,
     )
     assert "policy_review_session=" in response.headers["set-cookie"]
+
+
+def test_login_rate_limit_blocks_repeated_password_guessing() -> None:
+    _login_failures.clear()
+    try:
+        with TestClient(app) as client:
+            for _ in range(5):
+                response = client.post(
+                    "/api/v1/auth/login",
+                    json={"username": "admin", "password": "definitely-wrong"},
+                )
+                assert response.status_code == 401
+            blocked = client.post(
+                "/api/v1/auth/login",
+                json={"username": "admin", "password": "definitely-wrong"},
+            )
+            assert blocked.status_code == 429
+            assert blocked.headers["cache-control"].startswith("no-store")
+    finally:
+        _login_failures.clear()

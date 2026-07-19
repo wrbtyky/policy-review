@@ -57,3 +57,37 @@ def test_ready_endpoint_changes_from_unavailable_to_ready_after_worker_heartbeat
         assert ready.status_code == 200
         assert ready.json()["status"] == "ok"
         assert set(ready.json()["checks"].values()) == {"ok"}
+
+
+def test_confirm_requires_current_revision_header() -> None:
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            customer = Customer(name="并发确认客户")
+            db.add(customer)
+            db.flush()
+            review = Review(
+                customer_id=customer.id,
+                status="draft",
+                revision=3,
+                summary_json={"customer_name": customer.name, "policy_count": 0},
+                policies_json=[],
+                schedules_json=[],
+                issues_json=[],
+            )
+            db.add(review)
+            db.commit()
+            review_id = review.id
+
+        missing = client.post(f"/api/v1/reviews/{review_id}/confirm")
+        stale = client.post(
+            f"/api/v1/reviews/{review_id}/confirm", headers={"If-Match": "2"}
+        )
+        current = client.post(
+            f"/api/v1/reviews/{review_id}/confirm", headers={"If-Match": 'W/"3"'}
+        )
+
+        assert missing.status_code == 428
+        assert stale.status_code == 409
+        assert current.status_code == 200
+        assert current.json()["status"] == "confirmed"
+        assert current.json()["revision"] == 4

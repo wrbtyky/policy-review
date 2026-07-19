@@ -401,7 +401,7 @@ export default function App() {
   async function resolveIssue(index: number) {
     if (!active) return;
     const updated = await api<Review>(`/api/v1/reviews/${active.id}/issues/${index}/resolve`, {
-      method: "POST",
+      method: "POST", headers: { "If-Match": String(active.revision) },
     });
     setActive(updated); await refresh(updated.id);
   }
@@ -409,18 +409,20 @@ export default function App() {
   async function confirmReview() {
     if (!active) return;
     try {
-      const updated = await api<Review>(`/api/v1/reviews/${active.id}/confirm`, { method: "POST" });
+      const updated = await api<Review>(`/api/v1/reviews/${active.id}/confirm`, {
+        method: "POST", headers: { "If-Match": String(active.revision) },
+      });
       setActive(updated); await refresh(updated.id); setMessage("人工确认完成，可以导出报告");
     } catch (error) { setMessage((error as Error).message); }
   }
 
   async function download(format: ExportFormat) {
     if (!active) return;
-    if (format === "html" && exportPassword.length < 6) {
-      setMessage("离线 HTML 必须设置至少 6 位导出密码"); return;
+    if (format === "html" && exportPassword.length < 8) {
+      setMessage("离线 HTML 必须设置至少 8 位导出密码"); return;
     }
-    if (format === "pdf" && exportPassword && exportPassword.length < 6) {
-      setMessage("PDF 导出密码至少 6 位；不加密时请清空密码框"); return;
+    if (format === "pdf" && exportPassword && exportPassword.length < 8) {
+      setMessage("PDF 导出密码至少 8 位；不加密时请清空密码框"); return;
     }
     if (format === "pdf" && !exportPassword && !window.confirm("此 PDF 未设置密码，下载后任何拿到文件的人都可以查看。确认继续导出未加密 PDF？")) return;
     if (format === "png" && !window.confirm("长图无法设置密码，保存或转发后可能被直接查看。确认继续导出未加密长图？")) return;

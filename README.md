@@ -80,6 +80,7 @@ npm run dev
 - [零代码经验部署、升级、备份、恢复与回滚](docs/DEPLOYMENT_ZH.md)
 - [Hermes 客户资料与可选 AI 集成](docs/HERMES_INTEGRATION_ZH.md)
 - [v0.6.0 发布与安全说明](docs/RELEASE_0.6.0_ZH.md)
+- [私密真实报告回归测试](docs/PRIVATE_REGRESSION_ZH.md)
 - [当前实施状态](IMPLEMENTATION_STATUS.md)
 
 `docs/HOTFIX_*.md` 是旧版本的历史记录，不再作为当前部署步骤。新部署和升级都只看 v0.6.0 文档。

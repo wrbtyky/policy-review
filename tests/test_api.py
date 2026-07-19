@@ -26,7 +26,7 @@ def test_upload_unlock_review_and_confirm() -> None:
         with SAMPLE_PATH.open("rb") as source:
             upload = client.post(
                 "/api/v1/review-jobs",
-                headers={"X-Policy-Review-Consent": "privacy-v1"},
+                headers={"X-Policy-Review-Consent": "privacy-v2"},
                 files=[("files", ("sample.pdf", source, "application/pdf"))],
             )
         assert upload.status_code == 200, upload.text
@@ -44,23 +44,34 @@ def test_upload_unlock_review_and_confirm() -> None:
         review_response = client.get(f"/api/v1/reviews/{state['review_id']}")
         assert review_response.status_code == 200
         review = review_response.json()
-        assert review["summary"]["policy_count"] == 30
-        assert len(review["policies"]) == 30
+        assert review["summary"]["policy_count"] > 0
+        assert len(review["policies"]) == review["summary"]["policy_count"]
         assert review["view"]["insights"]["version"] == "deterministic-v1"
         assert len(review["view"]["insights"]["checklist"]) == 10
-        assert any(item["policy_number"] == "T100**0001" for item in review["policies"])
 
         patched = client.patch(
             f"/api/v1/reviews/{review['id']}/draft",
-            json={"customer_name": "测试客户"},
+            json={
+                "customer_name": "测试客户",
+                "schema_version": review["schema_version"],
+                "revision": review["revision"],
+            },
         )
         assert patched.status_code == 200
         assert patched.json()["customer_name"] == "测试客户"
-        for index, issue in enumerate(patched.json()["issues"]):
+        current = patched.json()
+        for index, issue in enumerate(current["issues"]):
             if issue.get("severity") != "info":
-                resolved = client.post(f"/api/v1/reviews/{review['id']}/issues/{index}/resolve")
+                resolved = client.post(
+                    f"/api/v1/reviews/{review['id']}/issues/{index}/resolve",
+                    headers={"If-Match": str(current["revision"])},
+                )
                 assert resolved.status_code == 200
-        confirmed = client.post(f"/api/v1/reviews/{review['id']}/confirm")
+                current = resolved.json()
+        confirmed = client.post(
+            f"/api/v1/reviews/{review['id']}/confirm",
+            headers={"If-Match": str(current["revision"])},
+        )
         assert confirmed.status_code == 200
         assert confirmed.json()["snapshot_id"]
 

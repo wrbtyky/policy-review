@@ -1,7 +1,12 @@
+from dataclasses import replace
+
+import pytest
+from app.config import get_settings
 from app.integrations import (
     CustomerCandidateRecord,
     CustomerQuery,
     HermesConnector,
+    IntegrationUnavailable,
     rank_candidates,
 )
 
@@ -88,3 +93,16 @@ def test_connector_uses_private_candidate_body_and_reads_detailed_status(monkeyp
     assert details.file_status == "synced"
     assert details.memory_status == "needs_attention"
     assert details.withdrawal_status == "not_requested"
+
+
+def test_crm_connector_never_reuses_model_gateway_token() -> None:
+    settings = replace(
+        get_settings(),
+        integration_enabled=True,
+        hermes_base_url="http://bridge",
+        hermes_crm_service_token=None,
+        hermes_service_token="model-gateway-token-that-must-not-be-reused",
+    )
+
+    with pytest.raises(IntegrationUnavailable, match="独立 CRM 服务令牌"):
+        HermesConnector(settings)

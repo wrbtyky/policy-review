@@ -78,7 +78,6 @@ class Settings:
     ai_feature_enabled: bool
     ai_entitlements: frozenset[str]
     ai_license_secret: str | None
-    openai_api_key: str | None
     openai_model: str
     openai_reasoning_effort: str
     openai_zdr_approved: bool
@@ -88,7 +87,6 @@ class Settings:
     hermes_model_timeout_seconds: int
     hermes_service_token: str | None
     hermes_crm_service_token: str | None
-    hermes_jwt_secret: str | None
 
     @property
     def ai_enabled(self) -> bool:
@@ -221,7 +219,6 @@ def get_settings() -> Settings:
             if item.strip()
         ),
         ai_license_secret=read_env_or_file("APP_AI_LICENSE_SECRET") or None,
-        openai_api_key=read_env_or_file("OPENAI_API_KEY") or None,
         openai_model=os.getenv("OPENAI_MODEL", "gpt-5.6-sol"),
         openai_reasoning_effort=os.getenv("OPENAI_REASONING_EFFORT", "medium"),
         openai_zdr_approved=_bool("OPENAI_ZDR_APPROVED", False),
@@ -231,7 +228,6 @@ def get_settings() -> Settings:
         hermes_model_timeout_seconds=int(os.getenv("HERMES_MODEL_TIMEOUT_SECONDS", "120")),
         hermes_service_token=read_env_or_file("HERMES_SERVICE_TOKEN") or None,
         hermes_crm_service_token=read_env_or_file("HERMES_CRM_SERVICE_TOKEN") or None,
-        hermes_jwt_secret=read_env_or_file("HERMES_JWT_SECRET") or None,
     )
     settings.temp_dir.mkdir(parents=True, exist_ok=True)
     settings.output_dir.mkdir(parents=True, exist_ok=True)

@@ -15,6 +15,8 @@ source "$CONFIG"
 : "${AWS_ACCESS_KEY_ID:?}"
 : "${AWS_SECRET_ACCESS_KEY:?}"
 [[ -r $RESTIC_PASSWORD_FILE ]]
+export RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}"
 
 REASON=scheduled
 if [[ ${1:-} == --reason ]]; then REASON=${2:-scheduled}; fi
@@ -26,6 +28,16 @@ trap 'rm -rf -- "$STAGE"' EXIT
 cd "$POLICY_REVIEW_DIR"
 docker compose --env-file .env.production exec -T postgres \
   pg_dump -U policy_review -d policy_review --format=custom >"$STAGE/postgres.dump"
+HAS_TOMBSTONES=$(docker compose --env-file .env.production exec -T postgres \
+  psql -U policy_review -d policy_review -Atqc \
+  "SELECT CASE WHEN to_regclass('public.deletion_tombstones') IS NULL THEN 'no' ELSE 'yes' END")
+if [[ $HAS_TOMBSTONES == yes ]]; then
+  docker compose --env-file .env.production exec -T api \
+    python -m app.tombstone_ledger export >"$STAGE/deletion-tombstones.json"
+else
+  printf '%s\n' '{"schemaVersion":1,"generatedAt":null,"tombstones":[]}' \
+    >"$STAGE/deletion-tombstones.json"
+fi
 install -m 0600 .env.production "$STAGE/env.production"
 install -m 0600 docker-compose.yml "$STAGE/docker-compose.yml"
 [[ -f .release-current ]] && install -m 0600 .release-current "$STAGE/release-current"
