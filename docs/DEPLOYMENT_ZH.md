@@ -1,13 +1,13 @@
-# 保单检视系统 v0.6.1：零代码部署手册
+# 保单检视系统 v0.6.2：零代码部署手册
 
-这份手册已经按你的实际环境写好：
+这份公开手册只使用示例参数，避免把真实基础设施信息提交到 GitHub。开始操作前，将示例值替换成你自己的私密配置：
 
-- 服务器：`43.162.107.129`
-- 登录账号：`ubuntu`
-- 域名：`review.selfeve.com`
-- 域名托管：Cloudflare 的 `selfeve.com`
+- 服务器：`YOUR_SERVER_IP`
+- 登录账号：`YOUR_SSH_USER`
+- 域名：`review.example.com`
+- 域名托管：Cloudflare 的 `example.com`
 - 项目目录：`/opt/policy-review`
-- Hermes 客户目录：`/home/ubuntu/hermes-workspaces/customers`
+- Hermes 客户目录：`/srv/hermes/customers`
 - 服务器公网 80 端口：已由 Hermes 的系统 Caddy 使用
 
 所有命令都可以逐段复制。看到“检查结果正确”以后，再继续下一步。
@@ -21,7 +21,7 @@
 
 ## 1. 在 Cloudflare 检查二级域名
 
-打开 <https://dash.cloudflare.com/>，进入 `selfeve.com` → `DNS` → `Records`。
+打开 <https://dash.cloudflare.com/>，进入 `example.com` → `DNS` → `Records`。
 
 应有下面这条记录：
 
@@ -29,24 +29,24 @@
 | --- | --- |
 | Type | `A` |
 | Name | `review` |
-| IPv4 address | `43.162.107.129` |
+| IPv4 address | `YOUR_SERVER_IP` |
 | Proxy status | `DNS only`，灰色云朵 |
 | TTL | `Auto` |
 
 不要修改 `www`、`@`、MX 邮件记录。Windows PowerShell 检查：
 
 ```powershell
-nslookup review.selfeve.com
+nslookup review.example.com
 ```
 
-结果里出现 `43.162.107.129` 即可。首版保持灰色云朵，避免客户 PDF 经过 Cloudflare HTTP 代理。
+结果里出现 `YOUR_SERVER_IP` 即可。首版保持灰色云朵，避免客户 PDF 经过 Cloudflare HTTP 代理。
 
 ## 2. 登录服务器并做只读检查
 
 Windows PowerShell：
 
 ```powershell
-ssh ubuntu@43.162.107.129
+ssh YOUR_SSH_USER@YOUR_SERVER_IP
 ```
 
 输入密码时屏幕不会显示字符，这是正常现象。登录后执行：
@@ -57,7 +57,7 @@ echo "$HOME"
 sudo ss -lntp | grep -E ':(80|443)\s' || true
 ```
 
-正确结果：账号是 `ubuntu`，HOME 是 `/home/ubuntu`，80 端口显示 Hermes/Caddy。若 443 已被其他程序占用，先停止部署并查明用途。
+正确结果：账号是 `YOUR_SSH_USER`，HOME 是 `/home/YOUR_SSH_USER`，80 端口显示 Hermes/Caddy。若 443 已被其他程序占用，先停止部署并查明用途。
 
 ## 3. 检查 Docker，缺少时才安装
 
@@ -94,7 +94,7 @@ sudo docker run --rm hello-world
 ```bash
 cd /opt/policy-review
 sudo install -d -m 0700 /var/backups/policy-review-manual
-BACKUP=/var/backups/policy-review-manual/before-v0.6.1-$(date +%Y%m%d-%H%M%S).dump
+BACKUP=/var/backups/policy-review-manual/before-v0.6.2-$(date +%Y%m%d-%H%M%S).dump
 sudo docker compose --env-file .env.production exec -T postgres \
   pg_dump -U policy_review -d policy_review --format=custom | sudo tee "$BACKUP" >/dev/null
 sudo chmod 0600 "$BACKUP"
@@ -130,8 +130,8 @@ git status
 uv run python scripts/scan_tracked_secrets.py
 gh repo create policy-review --private --source . --remote origin
 git push -u origin main
-git push -u origin agent/v0.6.1-hardening
-gh pr create --draft --base main --head agent/v0.6.1-hardening --title "release: policy-review v0.6.1"
+git push -u origin agent/v0.6.2-hardening
+gh pr create --draft --base main --head agent/v0.6.2-hardening --title "release: policy-review v0.6.2"
 ```
 
 仓库必须显示 `Private`。如果仓库名已经存在，不要覆盖，先检查 `git remote -v`。等自动检查全部通过后，再在 GitHub 网页中合并这个 Pull Request。
@@ -147,23 +147,23 @@ GitHub 仓库 → `Settings` → `Rules` → `Rulesets` → `New branch ruleset`
 
 某些私人仓库套餐不能强制审批时，仍坚持只从功能分支合并，不直接改 `main`。
 
-### 5.3 首次把 v0.6.1 的部署文件送到服务器
+### 5.3 首次把 v0.6.2 的部署文件送到服务器
 
-GitHub 的镜像部署会使用服务器现有的 `docker-compose.yml` 和运维脚本，因此第一次升级必须先把 v0.6.1 源码安全复制到 `/opt/policy-review`。以后正常发布镜像时不再重复此步骤。
+GitHub 的镜像部署会使用服务器现有的 `docker-compose.yml` 和运维脚本，因此第一次升级必须先把 v0.6.2 源码安全复制到 `/opt/policy-review`。以后正常发布镜像时不再重复此步骤。
 
 Windows 项目目录执行：
 
 ```powershell
-git archive --format=zip --output "$env:TEMP\policy-review-v0.6.1-source.zip" HEAD
-Get-FileHash "$env:TEMP\policy-review-v0.6.1-source.zip" -Algorithm SHA256
-scp "$env:TEMP\policy-review-v0.6.1-source.zip" ubuntu@43.162.107.129:/tmp/
+git archive --format=zip --output "$env:TEMP\policy-review-v0.6.2-source.zip" HEAD
+Get-FileHash "$env:TEMP\policy-review-v0.6.2-source.zip" -Algorithm SHA256
+scp "$env:TEMP\policy-review-v0.6.2-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
 把 PowerShell 显示的 SHA256 记在纸上。服务器执行：
 
 ```bash
 cd /tmp
-sha256sum policy-review-v0.6.1-source.zip
+sha256sum policy-review-v0.6.2-source.zip
 ```
 
 确认两边 SHA256 完全相同，再执行：
@@ -171,16 +171,16 @@ sha256sum policy-review-v0.6.1-source.zip
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip rsync
-rm -rf /tmp/policy-review-v0.6.1
-mkdir /tmp/policy-review-v0.6.1
-unzip -q /tmp/policy-review-v0.6.1-source.zip -d /tmp/policy-review-v0.6.1
+rm -rf /tmp/policy-review-v0.6.2
+mkdir /tmp/policy-review-v0.6.2
+unzip -q /tmp/policy-review-v0.6.2-source.zip -d /tmp/policy-review-v0.6.2
 sudo install -d -m 0755 /opt/policy-review
 sudo rsync -a --delete \
   --exclude='.env.production' \
   --exclude='.release-current' \
-  /tmp/policy-review-v0.6.1/ /opt/policy-review/
-sudo chown -R ubuntu:ubuntu /opt/policy-review
-rm -rf /tmp/policy-review-v0.6.1 /tmp/policy-review-v0.6.1-source.zip
+  /tmp/policy-review-v0.6.2/ /opt/policy-review/
+sudo chown -R YOUR_SSH_USER:YOUR_SSH_USER /opt/policy-review
+rm -rf /tmp/policy-review-v0.6.2 /tmp/policy-review-v0.6.2-source.zip
 ```
 
 原有 `.env.production` 会保留。`--delete` 只清理旧源码文件，不会删除 Docker 数据库卷或 `/var/backups`。
@@ -215,9 +215,9 @@ openssl rand -hex 32
 同时确认：
 
 ```text
-APP_DOMAIN=review.selfeve.com
+APP_DOMAIN=review.example.com
 APP_HTTP_BIND=127.0.0.1:18080
-APP_ALLOWED_ORIGINS=https://review.selfeve.com
+APP_ALLOWED_ORIGINS=https://review.example.com
 APP_AUTH_DISABLED=false
 APP_DATA_RETENTION_DAYS=7
 APP_MAX_UPLOAD_CONCURRENCY=2
@@ -292,7 +292,7 @@ Windows PowerShell 生成一把只用于部署的密钥：
 
 ```powershell
 ssh-keygen -t ed25519 -f "$HOME\.ssh\policy_review_deploy" -C "policy-review-github-actions"
-scp "$HOME\.ssh\policy_review_deploy.pub" ubuntu@43.162.107.129:/tmp/policy_review_deploy.pub
+scp "$HOME\.ssh\policy_review_deploy.pub" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/policy_review_deploy.pub
 ```
 
 服务器执行：
@@ -311,28 +311,29 @@ GitHub 仓库 → `Settings` → `Secrets and variables` → `Actions`，添加�
 
 | 名称 | 内容 |
 | --- | --- |
-| `DEPLOY_HOST` | `43.162.107.129` |
+| `DEPLOY_HOST` | `YOUR_SERVER_IP` |
 | `DEPLOY_SSH_USER` | `policydeploy` |
 | `DEPLOY_SSH_PRIVATE_KEY` | Windows 文件 `~/.ssh/policy_review_deploy` 的完整内容 |
 | `DEPLOY_HOST_KEY` | 经过核对的服务器 SSH host key 行 |
+| `PRODUCTION_HEALTHCHECK_URL` | 完整健康检查地址，例如 `https://review.example.com/api/health/ready` |
 
 获取 host key 前先在服务器执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 记下指纹，再在 Windows 执行：
 
 ```powershell
-ssh-keyscan -t ed25519 43.162.107.129
+ssh-keyscan -t ed25519 YOUR_SERVER_IP
 ```
 
 核对指纹一致后，才把 `ssh-keyscan` 输出的整行填入 `DEPLOY_HOST_KEY`。
 
-## 11. 发布 v0.6.1 镜像
+## 11. 发布 v0.6.2 镜像
 
 先确保 GitHub CI 全部绿色，然后在 Windows 项目目录执行：
 
 ```powershell
 git switch main
 git pull --ff-only
-git tag -a v0.6.1 -m "policy-review v0.6.1"
-git push origin v0.6.1
+git tag -a v0.6.2 -m "policy-review v0.6.2"
+git push origin v0.6.2
 ```
 
 GitHub 的 `Actions` → `Release images` 会测试并发布两个私人 GHCR 镜像，同时生成包含提交 SHA、镜像摘要和 SBOM 的 Release。
@@ -343,7 +344,7 @@ GitHub 的 `Actions` → `Release images` 会测试并发布两个私人 GHCR �
 
 GitHub → `Actions` → `Deploy production` → `Run workflow`：
 
-1. 输入 `v0.6.1`；
+1. 输入 `v0.6.2`；
 2. 点击绿色 `Run workflow`；
 3. 等待所有步骤变绿。
 
@@ -356,8 +357,8 @@ GitHub → `Actions` → `Deploy production` → `Run workflow`：
 ```bash
 cd /opt/policy-review
 sudo docker compose --env-file .env.production ps
-curl -fsS https://review.selfeve.com/api/health/live
-curl -fsS https://review.selfeve.com/api/health/ready
+curl -fsS https://review.example.com/api/health/live
+curl -fsS https://review.example.com/api/health/ready
 sudo docker compose --env-file .env.production logs --tail=100 api worker
 ```
 
@@ -368,7 +369,7 @@ sudo docker compose --env-file .env.production logs --tail=100 api worker
 - `/ready` 返回 `status=ok`，数据库、迁移、临时盘和 Worker 均为 `ok`；
 - 日志中没有循环报错。
 
-再用手机访问 <https://review.selfeve.com>，完成：登录 → 同意三项声明 → 上传测试 PDF → 输入 PDF 密码 → 人工校对 → 导出。
+再用手机访问 <https://review.example.com>，完成：登录 → 同意三项声明 → 上传测试 PDF → 输入 PDF 密码 → 人工校对 → 导出。
 
 ## 14. 开启 Hermes 客户归档（可选）
 
@@ -378,9 +379,9 @@ sudo docker compose --env-file .env.production logs --tail=100 api worker
 APP_INTEGRATION_ENABLED=true
 HERMES_BASE_URL=http://host.docker.internal:8788
 HERMES_CRM_SERVICE_TOKEN=单独执行 openssl rand -hex 32 得到的值
-HERMES_CUSTOMERS_HOST_DIR=/home/ubuntu/hermes-workspaces/customers
+HERMES_CUSTOMERS_HOST_DIR=/srv/hermes/customers
 HERMES_BRIDGE_UID=1000
-HERMES_BRIDGE_GID=1001
+HERMES_BRIDGE_GID=1000
 ```
 
 同一个 `HERMES_CRM_SERVICE_TOKEN` 还要配置给私有 Bridge。它不能复用 Hermes 模型网关的 Token。姓名只用于列出候选客户，重名时必须人工核对；未确认前不会写入。
@@ -438,7 +439,7 @@ sudo docker compose --env-file /opt/policy-review/.env.production ps
 
 先停止写入并创建当前状态备份。只把 restic 快照恢复到隔离目录，核对 `SHA256SUMS` 和 `pg_restore --list` 后，再制定正式恢复窗口。不要直接把月度验证目录覆盖到 `/opt` 或客户目录。
 
-每个 v0.6.1 备份都带有 `deletion-tombstones.json`。正式恢复旧数据库后，必须从 R2 的“最新快照”取出这份墓碑文件，并在重新开放网页前执行：
+每个 v0.6.2 备份都带有 `deletion-tombstones.json`。正式恢复旧数据库后，必须从 R2 的“最新快照”取出这份墓碑文件，并在重新开放网页前执行：
 
 ```bash
 cd /opt/policy-review
@@ -451,7 +452,7 @@ cat /安全隔离目录/deletion-tombstones.json | \
 
 ## 17. 完成检查表
 
-- [ ] `review.selfeve.com` 指向 `43.162.107.129`
+- [ ] `review.example.com` 指向 `YOUR_SERVER_IP`
 - [ ] 80 仍由 Hermes Caddy 使用，保单系统没有抢占
 - [ ] `.env.production` 权限为 `600`
 - [ ] AI 默认关闭

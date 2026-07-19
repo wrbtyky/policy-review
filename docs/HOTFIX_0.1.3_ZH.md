@@ -33,11 +33,11 @@ ls -lh "$BACKUP"
 打开 Windows PowerShell，执行：
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.1.3-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.1.3-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
-出现密码提示时输入服务器账号 `ubuntu` 的密码。输入过程不显示字符属于正常现象。
+出现密码提示时输入服务器账号 `YOUR_SSH_USER` 的密码。输入过程不显示字符属于正常现象。
 
 ## 第 3 步：校验升级包
 
@@ -81,7 +81,7 @@ sudo docker compose --env-file .env.production ps -a
 ## 第 6 步：确认服务器版本
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 返回结果必须包含：
@@ -92,7 +92,7 @@ curl -fsS https://review.selfeve.com/api/health
 
 ## 第 7 步：重新导出报告
 
-1. 打开 `https://review.selfeve.com`；
+1. 打开 `https://review.example.com`；
 2. Windows 按 `Ctrl+F5` 强制刷新；iPhone/iPad 关闭旧标签后重新打开；
 3. 打开已经确认的检视记录；
 4. 分别点击 PDF、长图和加密 HTML；

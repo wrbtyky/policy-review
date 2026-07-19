@@ -28,11 +28,11 @@ ls -lh "$BACKUP"
 在你自己的 Windows PowerShell 中执行：
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.1.2-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.1.2-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
-出现密码提示时，输入服务器账号 `ubuntu` 的密码。输入密码时屏幕不会显示字符，这是正常现象。
+出现密码提示时，输入服务器账号 `YOUR_SSH_USER` 的密码。输入密码时屏幕不会显示字符，这是正常现象。
 
 ## 第 3 步：确认升级包没有损坏
 
@@ -87,7 +87,7 @@ sudo docker compose --env-file .env.production ps -a
 执行：
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 返回结果必须包含：
@@ -99,7 +99,7 @@ curl -fsS https://review.selfeve.com/api/health
 ## 第 7 步：重新加载网页
 
 - Windows 浏览器：打开网站后按 `Ctrl+F5`；
-- iPhone/iPad：关闭网站的所有标签页，再重新打开 `https://review.selfeve.com`；
+- iPhone/iPad：关闭网站的所有标签页，再重新打开 `https://review.example.com`；
 - 如果安装过主屏幕 PWA 且仍显示旧页面，可以先删除 PWA，再从 Safari 重新添加。
 
 ## 第 8 步：重新导入原 PDF

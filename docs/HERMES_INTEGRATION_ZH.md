@@ -1,6 +1,6 @@
 # Hermes 模型与客户管理系统集成契约
 
-独立版默认关闭所有 Hermes 写入。当前实际客户主档是 `/home/ubuntu/hermes-workspaces/customers` 下的客户文件夹，因此 v0.6.1 使用独立文件桥接服务，不访问或修改任何 CRM 数据库。
+独立版默认关闭所有 Hermes 写入。示例客户主档使用 `/srv/hermes/customers`；v0.6.2 通过独立文件桥接服务访问部署时配置的真实目录，不访问或修改任何 CRM 数据库。
 
 ## 适配边界
 
@@ -32,7 +32,7 @@
 
 每个客户目录会获得不可变外部 ID；重命名文件夹不会破坏已有关联，复制目录造成 ID 冲突时则拒绝模糊写入。Bridge 使用客户级锁、临时文件和原子替换，拒绝覆盖不带受控标记的人工 `保单检视.md`。
 
-`HermesConnector` 按 `/api/insurance-review/v1` 契约调用同机私有桥接服务。桥接服务只监听 Docker 私有网桥，使用独立 `HERMES_CRM_SERVICE_TOKEN`，并以宿主机 `ubuntu` 用户身份写入客户目录。它不公开公网端口，也不接触 Hermes Agent 的模型服务令牌。具体启用步骤见 [v0.6.1 部署手册](DEPLOYMENT_ZH.md)。
+`HermesConnector` 按 `/api/insurance-review/v1` 契约调用同机私有桥接服务。桥接服务只监听 Docker 私有网桥，使用独立 `HERMES_CRM_SERVICE_TOKEN`，并以配置的宿主机用户身份写入客户目录。它不公开公网端口，也不接触 Hermes Agent 的模型服务令牌。具体启用步骤见 [v0.6.2 部署手册](DEPLOYMENT_ZH.md)。
 
 ## AI 授权边界
 

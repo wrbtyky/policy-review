@@ -16,13 +16,17 @@ jobs:
       - name: Check service twice before alerting
         id: check
         continue-on-error: true
-        run: curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-delay 20 https://review.selfeve.com/api/health/ready
+        env:
+          HEALTHCHECK_URL: ${{ secrets.PRODUCTION_HEALTHCHECK_URL }}
+        run: |
+          test -n "$HEALTHCHECK_URL"
+          curl --fail --silent --show-error --retry 2 --retry-all-errors --retry-delay 20 "$HEALTHCHECK_URL"
       - name: Open or update private-repository alert
         if: steps.check.outcome == 'failure'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          TITLE="生产健康检查失败：review.selfeve.com"
+          TITLE="生产健康检查失败：保单检视服务"
           NUMBER=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "$TITLE in:title" --json number --jq '.[0].number // empty')
           if [ -n "$NUMBER" ]; then
             gh issue comment "$NUMBER" --repo "$GITHUB_REPOSITORY" --body "$(date -u +'%F %T UTC') 再次检查失败，请登录服务器查看容器状态。"

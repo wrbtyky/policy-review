@@ -23,11 +23,11 @@ ls -lh "$BACKUP"
 打开 Windows PowerShell，执行：
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.2.0-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.2.0-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
-系统询问密码时，输入服务器 `ubuntu` 账号的密码。输入密码时屏幕不显示字符，这是正常现象。
+系统询问密码时，输入服务器 `YOUR_SSH_USER` 账号的密码。输入密码时屏幕不显示字符，这是正常现象。
 
 ## 第三步：在服务器校验升级包
 
@@ -58,7 +58,7 @@ sudo docker compose --env-file .env.production up -d
 ## 第五步：确认服务正常
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 结果中必须包含：
@@ -78,7 +78,7 @@ sudo docker compose --env-file .env.production ps
 ## 第六步：刷新手机和电脑页面
 
 - Windows 浏览器按 `Ctrl+F5`。
-- iPhone 或 iPad 关闭原来的网页标签，再重新打开 `https://review.selfeve.com`。
+- iPhone 或 iPad 关闭原来的网页标签，再重新打开 `https://review.example.com`。
 - 如果仍显示旧页面，清除该网站的缓存后重新打开。
 
 ## 第七步：重新上传原始 PDF

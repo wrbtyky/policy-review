@@ -97,7 +97,7 @@ LOGGER = logging.getLogger("policy-review-api")
 try:
     APP_VERSION = package_version("policy-review")
 except PackageNotFoundError:  # pragma: no cover - only for an unpackaged source tree
-    APP_VERSION = "0.6.1"
+    APP_VERSION = "0.6.2"
 
 
 @asynccontextmanager

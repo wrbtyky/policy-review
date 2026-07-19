@@ -30,3 +30,4 @@ apps/web/tsconfig.tsbuildinfo
 *.key
 /新建 文本文档.txt
 /tests/private/
+/docs/private/

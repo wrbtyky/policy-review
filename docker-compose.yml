@@ -38,7 +38,7 @@ services:
 
   migrate:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.1}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.2}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -56,7 +56,7 @@ services:
 
   api:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.1}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.2}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -125,7 +125,7 @@ services:
 
   worker:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.1}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.2}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -167,7 +167,7 @@ services:
     cpus: "1.0"
 
   hermes-crm-bridge:
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.1}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.2}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -189,8 +189,8 @@ services:
       NOWLEDGE_MEM_TIMEOUT_SECONDS: "${NOWLEDGE_MEM_TIMEOUT_SECONDS:-8}"
       NOWLEDGE_MEM_VERIFY_DELAY_SECONDS: "${NOWLEDGE_MEM_VERIFY_DELAY_SECONDS:-15}"
     volumes:
-      - "${HERMES_CUSTOMERS_HOST_DIR:-/home/ubuntu/hermes-workspaces/customers}:/data/hermes-customers"
-    user: "${HERMES_BRIDGE_UID:-1000}:${HERMES_BRIDGE_GID:-1001}"
+      - "${HERMES_CUSTOMERS_HOST_DIR:-/srv/hermes/customers}:/data/hermes-customers"
+    user: "${HERMES_BRIDGE_UID:-1000}:${HERMES_BRIDGE_GID:-1000}"
     read_only: true
     tmpfs:
       - /tmp:size=16777216,mode=0700
@@ -211,7 +211,7 @@ services:
     logging: *default-logging
 
   web:
-    image: "${POLICY_REVIEW_WEB_IMAGE:-policy-review-web:0.6.1}"
+    image: "${POLICY_REVIEW_WEB_IMAGE:-policy-review-web:0.6.2}"
     build:
       context: ./apps/web
       args:

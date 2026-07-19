@@ -22,8 +22,8 @@ ls -lh "$BACKUP"
 ### 2. 在 Windows PowerShell 上传文件
 
 ```powershell
-scp "D:\保单检视\release\policy-review-v0.4.0-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+scp "D:\保单检视\release\policy-review-v0.4.0-source.zip" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
+scp "D:\保单检视\release\SHA256SUMS.txt" YOUR_SSH_USER@YOUR_SERVER_IP:/tmp/
 ```
 
 ### 3. 回到服务器校验并升级
@@ -54,7 +54,7 @@ sudo docker compose --env-file .env.production up -d
 检查版本：
 
 ```bash
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 应看到 `"version":"0.4.0"`。此时 AI 和 Hermes CRM 默认仍然关闭，原有功能可以正常使用。
@@ -101,7 +101,7 @@ HERMES_SERVICE_TOKEN=<Hermes服务令牌>
 
 ```bash
 sudo docker compose --env-file .env.production up -d --build
-curl -fsS https://review.selfeve.com/api/health
+curl -fsS https://review.example.com/api/health
 ```
 
 健康检查中的 `ai.enabled` 应变成 `true`。
@@ -121,7 +121,7 @@ sudo docker compose --env-file .env.production exec api python -m app.ai_license
 
 ## 五、在网页绑定并使用 AI
 
-1. 登录 `https://review.selfeve.com`。
+1. 登录 `https://review.example.com`。
 2. 打开一份已经完成人工确认的检视报告。
 3. 在页面底部找到“AI 深度解读”。
 4. 粘贴获得的授权 Key，并再次输入当前登录密码。
