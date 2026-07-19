@@ -5,11 +5,14 @@ from datetime import UTC, datetime, timedelta
 
 from app.config import get_settings
 from app.db import Base
+from app.deletions import process_pending_deletions
 from app.models import (
     AIMessage,
     AISession,
     AuditEvent,
     Customer,
+    DeletionJob,
+    DeletionTombstone,
     IntegrationLink,
     Review,
     ReviewJob,
@@ -29,7 +32,7 @@ def test_retention_deletes_expired_jobs_and_customer_data(tmp_path) -> None:
 
     Base.metadata.create_all(engine)
     now = datetime.now(UTC)
-    settings = replace(get_settings(), data_retention_days=7)
+    settings = replace(get_settings(), data_retention_days=7, temp_dir=tmp_path)
     expired_job_dir = tmp_path / "expired-job"
     expired_job_dir.mkdir()
 
@@ -67,6 +70,7 @@ def test_retention_deletes_expired_jobs_and_customer_data(tmp_path) -> None:
         )
         db.add(
             ReviewJob(
+                id="expired-job",
                 temp_dir=str(expired_job_dir),
                 files_json=[{"name": "private.pdf"}],
                 expires_at=now - timedelta(minutes=1),
@@ -79,13 +83,61 @@ def test_retention_deletes_expired_jobs_and_customer_data(tmp_path) -> None:
         assert db.query(ReviewJob).count() == 0
 
         result = cleanup_expired_customer_data(db, settings)
-        assert result == {"customers": 1, "audit_events": 1}
+        assert result == {"customers": 0, "queued_deletions": 1, "audit_events": 0}
+        assert db.get(Customer, expired.id) is not None
+        assert db.query(DeletionJob).filter_by(customer_id=expired.id).count() == 1
+
+        assert process_pending_deletions(db, settings) == 1
         assert [row.name for row in db.query(Customer).all()] == ["current"]
         assert [row.id for row in db.query(Review).all()] == [current_review.id]
-        assert db.query(AuditEvent).count() == 0
+        deletion_audits = db.query(AuditEvent).all()
+        assert len(deletion_audits) == 1
+        assert deletion_audits[0].event_type == "review.customer.deleted"
+        assert deletion_audits[0].entity_id not in {expired.id, expired_review.id}
+        assert db.query(DeletionTombstone).count() == 1
         assert db.query(AISession).count() == 0
         assert db.query(AIMessage).count() == 0
         assert db.query(IntegrationLink).count() == 0
         assert db.query(SyncAttempt).count() == 0
+
+    engine.dispose()
+
+
+def test_retention_queues_external_withdrawal_once_before_local_delete(tmp_path) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    now = datetime.now(UTC)
+    settings = replace(
+        get_settings(),
+        data_retention_days=7,
+        temp_dir=tmp_path,
+        integration_enabled=False,
+    )
+
+    with Session(engine) as db:
+        customer = Customer(name="expired-with-external-copy", created_at=now - timedelta(days=8))
+        db.add(customer)
+        db.flush()
+        review = Review(
+            customer_id=customer.id,
+            created_at=now - timedelta(days=8),
+            external_review_id="external-review-1",
+        )
+        db.add(review)
+        db.commit()
+        customer_id = customer.id
+
+        first = cleanup_expired_customer_data(db, settings)
+        second = cleanup_expired_customer_data(db, settings)
+
+        assert first["queued_deletions"] == 1
+        assert second["queued_deletions"] == 0
+        job = db.query(DeletionJob).filter_by(customer_id=customer_id).one()
+        assert job.external_review_ids_json == ["external-review-1"]
+
+        assert process_pending_deletions(db, settings) == 1
+        db.refresh(job)
+        assert job.status == "needs_attention"
+        assert db.get(Customer, customer_id) is not None
 
     engine.dispose()

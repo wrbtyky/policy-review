@@ -11,13 +11,14 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 from cryptography.hazmat.primitives.kdf.pbkdf2 import PBKDF2HMAC
 from PIL import Image, ImageDraw, ImageFont
+from pypdf import PdfReader, PdfWriter
+from pypdf.constants import UserAccessPermissions
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4
-from reportlab.lib.pdfencrypt import StandardEncryption
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.platypus import (
     Image as ReportLabImage,
 )
@@ -55,6 +56,7 @@ def _font_candidates() -> list[Path]:
         Path(r"C:\Windows\Fonts\simhei.ttf"),
         Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
         Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+        Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
     ]
 
 
@@ -68,7 +70,16 @@ def _font_path() -> Path:
 def _register_pdf_font() -> str:
     name = "PolicyReviewCJK"
     if name not in pdfmetrics.getRegisteredFontNames():
-        pdfmetrics.registerFont(TTFont(name, str(_font_path()), subfontIndex=0))
+        for candidate in _font_candidates():
+            if not candidate.exists():
+                continue
+            try:
+                pdfmetrics.registerFont(TTFont(name, str(candidate), subfontIndex=0))
+                break
+            except TTFError:
+                continue
+        else:
+            raise RuntimeError("缺少 ReportLab 兼容的中文 TrueType 字体")
     return name
 
 
@@ -135,11 +146,6 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
     font = _register_pdf_font()
     data = report_data(review, profile)
     output = io.BytesIO()
-    encryption = (
-        StandardEncryption(password, ownerPassword=os.urandom(18).hex(), canCopy=0, canModify=0)
-        if password
-        else None
-    )
     document = SimpleDocTemplate(
         output,
         pagesize=A4,
@@ -149,7 +155,6 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
         bottomMargin=17 * mm,
         title=f"{data['customerName']} - {REPORT_TITLE}",
         author=data["agent"]["displayName"],
-        encrypt=encryption,
     )
     styles = getSampleStyleSheet()
     title = ParagraphStyle(
@@ -858,7 +863,28 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
         canvas.restoreState()
 
     document.build(story, onFirstPage=page, onLaterPages=page)
-    return output.getvalue()
+    raw_pdf = output.getvalue()
+    if not password:
+        return raw_pdf
+
+    # ReportLab's StandardEncryption defaults to legacy RC4-40. Render first and
+    # then apply modern PDF 2.0 AES-256 encryption with an independent random
+    # owner password. Printing remains available, while modification and content
+    # extraction are not granted to the user password.
+    reader = PdfReader(io.BytesIO(raw_pdf))
+    writer = PdfWriter()
+    writer.clone_document_from_reader(reader)
+    writer.encrypt(
+        user_password=password,
+        owner_password=os.urandom(32).hex(),
+        permissions_flag=(
+            UserAccessPermissions.PRINT | UserAccessPermissions.PRINT_TO_REPRESENTATION
+        ),
+        algorithm="AES-256",
+    )
+    encrypted = io.BytesIO()
+    writer.write(encrypted)
+    return encrypted.getvalue()
 
 
 def _pil_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:

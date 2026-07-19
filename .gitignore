@@ -1,4 +1,7 @@
 .env
+.env.*
+!.env.example
+!.env.production.example
 .venv/
 .uv-cache/
 .npm-cache/
@@ -10,6 +13,20 @@ htmlcov/
 data/
 tmp/
 output/
+release/
 apps/web/node_modules/
 apps/web/dist/
+apps/web/tsconfig.tsbuildinfo
 *.log
+*.db
+*.sqlite*
+*.zip
+*.tar
+*.tar.gz
+*.tgz
+*.bak
+*.backup
+*.pem
+*.key
+/新建 文本文档.txt
+/tests/private/

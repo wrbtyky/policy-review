@@ -33,6 +33,7 @@ POLICY_KEYS = (
     "expiry_date",
     "payment_frequency",
     "payment_period",
+    "coverage_details",
     "total_paid",
     "cash_value",
     "account_value",

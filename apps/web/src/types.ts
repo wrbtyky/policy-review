@@ -1,0 +1,192 @@
+export type JsonValue = string | number | boolean | null | JsonObject | JsonValue[];
+export type JsonObject = { [key: string]: JsonValue };
+
+export type Issue = {
+  code?: string;
+  message: string;
+  severity: "info" | "warning" | "error" | string;
+  resolved?: boolean;
+};
+
+export type RiderRecord = {
+  product_name?: string | null;
+  [key: string]: unknown;
+};
+
+export type PolicyRecord = {
+  policy_number: string;
+  insurer?: string | null;
+  product_name?: string | null;
+  main_or_rider?: string | null;
+  category?: string | null;
+  applicant?: string | null;
+  insured?: string | null;
+  effective_date?: string | null;
+  expiry_date?: string | null;
+  payment_frequency?: string | null;
+  payment_period?: string | null;
+  coverage_details?: string | null;
+  total_paid: number;
+  cash_value: number;
+  account_value?: number;
+  beneficiary_type?: "法定" | "指定" | null;
+  riders?: RiderRecord[];
+  source_pages?: number[];
+  confidence?: number;
+  review_state?: "auto" | "needs_review" | "confirmed" | "edited";
+};
+
+export type ReviewSummary = {
+  customer_name?: string;
+  report_date?: string | null;
+  policy_count: number;
+  total_paid: number;
+  cash_value: number;
+  account_value: number;
+  next_year_premium: number;
+  future_ten_year_premium?: number;
+  future_total_premium?: number;
+  [key: string]: unknown;
+};
+
+export type ScheduleRecord = {
+  month: string;
+  amount: number;
+  policy_numbers?: string[];
+};
+
+export type CategoryView = {
+  key: string;
+  label: string;
+  description: string;
+  color: string;
+  count: number;
+  memberCount: number;
+  policies: PolicyRecord[];
+};
+
+export type CoverageState = { status: string; label: string };
+export type MemberView = {
+  name: string;
+  relation: string;
+  policyCount: number;
+  coverage: Record<string, CoverageState>;
+};
+
+export type ReviewView = {
+  categories: CategoryView[];
+  members: MemberView[];
+  matrixCategoryKeys: string[];
+  matrixCategoryLabels: Record<string, string>;
+  coverageRows: Array<{key: string; label: string; value: string | number}>;
+  scheduleRows: ScheduleRecord[];
+  annualRows: Array<{year: string | number; amount: number}>;
+  educationCards: Array<{key: string; label: string; slogan: string; functions: string[]; verify: string}>;
+  allocationCards: Array<{
+    key: string; account: string; label: string; purpose: string; evidence: string;
+    status: string; pending: number; reviewFocus: string;
+  }>;
+  rateContext: {
+    title: string; subtitle: string;
+    accounts: Array<{key: string; label: string; purpose: string; boundary: string}>;
+    observations: string[]; disclaimer: string;
+  };
+  insights: {
+    method?: string;
+    checklist: Array<{key: string; status: string; title: string; finding: string; basis: string}>;
+    highlights: string[];
+    memberAttention: Array<{name: string; relation: string; items: Array<{priority: string; text: string}>}>;
+    primaryConcern: {priority: string; member: string; text: string} | null;
+    disclaimer?: string;
+  };
+};
+
+export type Review = {
+  id: string;
+  customer_id: string;
+  customer_name: string;
+  status: "draft" | "confirmed" | string;
+  // v0.6 API 使用 snake_case；camelCase 只保留给过渡期响应兼容。
+  schemaVersion?: number;
+  schema_version?: number;
+  revision?: number;
+  summary: ReviewSummary;
+  policies: PolicyRecord[];
+  schedules: ScheduleRecord[];
+  issues: Issue[];
+  view: ReviewView;
+  source_count?: number;
+  parser_version?: string;
+  snapshot_id?: string | null;
+  external_review_id?: string | null;
+  created_at: string;
+  updated_at?: string;
+};
+
+export type ReviewJob = {
+  id: string;
+  status: "queued" | "awaiting_password" | "processing" | "completed" | "failed" | "expired" | string;
+  progress: number;
+  message: string;
+  review_id?: string | null;
+  error?: string | null;
+};
+
+export type AgentProfile = {
+  display_name: string;
+  phone: string | null;
+  wechat: string | null;
+  qr_data_url: string | null;
+};
+
+export type AIClaim = {
+  title: string; content: string; severity: "info" | "attention" | "important";
+  field_refs: string[]; page_refs: number[]; uncertainty: string | null;
+};
+export type AIAnalysis = {
+  id: string; review_id: string; snapshot_id: string | null; model: string;
+  reasoning_effort: string; approved: boolean; approved_by: string | null;
+  approved_at: string | null; created_at: string; updated_at: string;
+  draft: {summary: string; claims: AIClaim[]; disclaimer: string};
+};
+export type AIStatus = {
+  configured: boolean; authorized: boolean; username: string; model: string | null;
+  reasoningEffort: string | null; entitlements: string[]; expiresAt: string | null;
+};
+
+export type CandidateMatch = {
+  candidate: {
+    external_customer_id: string; display_name: string; phone_suffix: string | null;
+    birth_date: string | null; id_suffix: string | null;
+  };
+  evidence: {rule: string; score: number; allow_auto_link: boolean; field_results: Record<string, boolean>};
+};
+
+export type SyncState = {
+  status: string;
+  external_review_id: string | null;
+  error_code: string | null;
+  fileStatus?: string;
+  file_status?: string;
+  memoryStatus?: string;
+  memory_status?: string;
+  withdrawalStatus?: string;
+  withdrawal_status?: string;
+};
+
+export type HermesLinkStatus = {
+  enabled: boolean;
+  linked: boolean;
+  externalCustomerId: string | null;
+  confirmedBy: string | null;
+  confirmedAt: string | null;
+  sync: SyncState | null;
+};
+
+export type DeletionJob = {
+  deletionJobId?: string;
+  deletion_job_id?: string;
+  id?: string;
+  status: string;
+  message?: string;
+};

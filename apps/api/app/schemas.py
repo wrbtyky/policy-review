@@ -23,6 +23,8 @@ class ParsedField(BaseModel):
 
 
 class ReviewSummary(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     customer_name: str = "待确认客户"
     report_date: str | None = None
     policy_count: int = 0
@@ -41,6 +43,8 @@ class ReviewSummary(BaseModel):
 
 
 class PolicyRecord(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
     policy_number: str
     insurer: str | None = None
     product_name: str | None = None
@@ -52,6 +56,7 @@ class PolicyRecord(BaseModel):
     expiry_date: str | None = None
     payment_frequency: str | None = None
     payment_period: str | None = None
+    coverage_details: str | None = Field(default=None, max_length=4000)
     total_paid: float = 0
     cash_value: float = 0
     account_value: float = 0
@@ -113,18 +118,40 @@ class ReviewResponse(BaseModel):
     view: dict[str, Any]
     source_count: int
     parser_version: str
+    schema_version: int = 1
+    revision: int = 1
     snapshot_id: str | None
     external_review_id: str | None
     created_at: datetime
     updated_at: datetime
 
 
+class ReviewSchedule(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    month: str = Field(min_length=1, max_length=32)
+    amount: float = Field(ge=0)
+    policy_numbers: list[str] = Field(default_factory=list)
+
+
+class ReviewIssue(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    code: str = Field(min_length=1, max_length=80)
+    severity: Literal["info", "attention", "important"]
+    message: str = Field(min_length=1, max_length=2000)
+    resolved: bool = False
+    resolved_by: str | None = Field(default=None, max_length=120)
+
+
 class ReviewPatch(BaseModel):
+    schema_version: int = Field(default=1, ge=1)
+    revision: int | None = Field(default=None, ge=1)
     customer_name: str | None = None
-    summary: dict[str, Any] | None = None
-    policies: list[dict[str, Any]] | None = None
-    schedules: list[dict[str, Any]] | None = None
-    issues: list[dict[str, Any]] | None = None
+    summary: ReviewSummary | None = None
+    policies: list[PolicyRecord] | None = None
+    schedules: list[ReviewSchedule] | None = None
+    issues: list[ReviewIssue] | None = None
 
 
 class AIMessageCreate(BaseModel):
@@ -173,7 +200,7 @@ class AIAnalysisResponse(BaseModel):
 
 class ExportRequest(BaseModel):
     format: Literal["pdf", "png", "html"]
-    password: str | None = Field(default=None, min_length=6, max_length=128)
+    password: str | None = Field(default=None, min_length=8, max_length=128)
 
 
 class LoginRequest(BaseModel):
@@ -203,6 +230,13 @@ class CustomerLinkCreate(BaseModel):
     source_system: str = "hermes"
 
 
+class CustomerCandidateQuery(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    phone_suffix: str | None = Field(default=None, min_length=4, max_length=4)
+    birth_date: str | None = Field(default=None, max_length=32)
+    id_suffix: str | None = Field(default=None, min_length=4, max_length=4)
+
+
 class CustomerMatchEvidence(BaseModel):
     rule: str
     score: int
@@ -222,3 +256,17 @@ class SyncStatusResponse(BaseModel):
     external_review_id: str | None = None
     retries: int = 0
     error_code: str | None = None
+    file_status: str = "pending"
+    memory_status: str = "pending"
+    withdrawal_status: str = "not_requested"
+
+
+class DeletionJobResponse(BaseModel):
+    id: str
+    customer_id: str
+    status: Literal["pending", "syncing", "needs_attention", "completed"]
+    retries: int = 0
+    error_code: str | None = None
+    created_at: datetime
+    updated_at: datetime
+    completed_at: datetime | None = None

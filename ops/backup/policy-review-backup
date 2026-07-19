@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+CONFIG=/etc/policy-review/backup.env
+[[ -r $CONFIG ]] || { echo "缺少 $CONFIG" >&2; exit 78; }
+# Root-owned configuration containing only backup destinations and credentials.
+# shellcheck disable=SC1090
+source "$CONFIG"
+: "${POLICY_REVIEW_DIR:?}"
+: "${HERMES_CUSTOMERS_DIR:?}"
+: "${LOCAL_RESTIC_REPOSITORY:?}"
+: "${R2_RESTIC_REPOSITORY:?}"
+: "${RESTIC_PASSWORD_FILE:?}"
+: "${AWS_ACCESS_KEY_ID:?}"
+: "${AWS_SECRET_ACCESS_KEY:?}"
+[[ -r $RESTIC_PASSWORD_FILE ]]
+export RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}"
+
+REASON=scheduled
+if [[ ${1:-} == --reason ]]; then REASON=${2:-scheduled}; fi
+STAGING_ROOT=/var/lib/policy-review-backup
+install -d -m 0700 "$STAGING_ROOT" "$(dirname "$LOCAL_RESTIC_REPOSITORY")"
+STAGE=$(mktemp -d "$STAGING_ROOT/run.XXXXXX")
+trap 'rm -rf -- "$STAGE"' EXIT
+
+cd "$POLICY_REVIEW_DIR"
+docker compose --env-file .env.production exec -T postgres \
+  pg_dump -U policy_review -d policy_review --format=custom >"$STAGE/postgres.dump"
+HAS_TOMBSTONES=$(docker compose --env-file .env.production exec -T postgres \
+  psql -U policy_review -d policy_review -Atqc \
+  "SELECT CASE WHEN to_regclass('public.deletion_tombstones') IS NULL THEN 'no' ELSE 'yes' END")
+if [[ $HAS_TOMBSTONES == yes ]]; then
+  docker compose --env-file .env.production exec -T api \
+    python -m app.tombstone_ledger export >"$STAGE/deletion-tombstones.json"
+else
+  printf '%s\n' '{"schemaVersion":1,"generatedAt":null,"tombstones":[]}' \
+    >"$STAGE/deletion-tombstones.json"
+fi
+install -m 0600 .env.production "$STAGE/env.production"
+install -m 0600 docker-compose.yml "$STAGE/docker-compose.yml"
+[[ -f .release-current ]] && install -m 0600 .release-current "$STAGE/release-current"
+
+if [[ -d $HERMES_CUSTOMERS_DIR ]]; then
+  (
+    cd "$HERMES_CUSTOMERS_DIR"
+    find . -type f \( \
+      -path '*/.policy-review-sync/*' -o \
+      -name '保单检视.md' -o -name '保单检视.safe.md' \
+    \) -print0 | tar --null --files-from=- --create --gzip --file="$STAGE/hermes-policy-review.tar.gz"
+  )
+fi
+(cd "$STAGE" && sha256sum ./* >SHA256SUMS)
+
+backup_repo() {
+  local repository=$1
+  if ! restic --repo "$repository" cat config >/dev/null 2>&1; then
+    restic --repo "$repository" init
+  fi
+  restic --repo "$repository" backup "$STAGE" \
+    --tag policy-review --tag "$REASON" --host "$(hostname -s)"
+  restic --repo "$repository" forget --keep-within 7d --prune
+}
+
+backup_repo "$LOCAL_RESTIC_REPOSITORY"
+backup_repo "$R2_RESTIC_REPOSITORY"
+echo "加密备份完成：$(date -u +%FT%TZ)（本机 + R2，最长保留7天）"

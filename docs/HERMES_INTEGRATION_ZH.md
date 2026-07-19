@@ -1,12 +1,12 @@
 # Hermes 模型与客户管理系统集成契约
 
-独立版默认关闭所有 Hermes 写入。当前实际客户主档是 `/home/ubuntu/hermes-workspaces/customers` 下的按姓名文件夹，因此 v0.5.0 使用独立文件桥接服务，不访问或修改任何 CRM 数据库。
+独立版默认关闭所有 Hermes 写入。当前实际客户主档是 `/home/ubuntu/hermes-workspaces/customers` 下的客户文件夹，因此 v0.6.0 使用独立文件桥接服务，不访问或修改任何 CRM 数据库。
 
 ## 适配边界
 
 - `CustomerRepository.searchCandidates/getCustomer`
 - `ReviewRepository.appendReview/getSyncStatus/withdrawReview`
-- Hermes 入口负责签发短期身份令牌；侧车服务不保存 Hermes 主密钥。
+- 当前版本继续使用保单检视本地登录；Hermes 单点登录属于后续扩展，尚未启用。
 - 模型能力通过 `HERMES_MODEL_GATEWAY_URL` 接入 Hermes 内部的 OpenAI 兼容接口；模型固定为 `gpt-5.6-sol`、`reasoning=medium`。
 - 原 PDF、PDF 密码和页面图片不发送给 Hermes 模型，只发送去标识化结构化审核快照。
 - AI 输出只保存为草稿，必须由当前登录用户编辑并确认后才进入正式报告。
@@ -15,7 +15,7 @@
 
 本服务预留的版本化接口：
 
-- `GET /api/v1/integrations/customer-candidates`
+- `POST /api/v1/integrations/customer-candidates`（姓名放在 JSON 请求体，不进入 URL 日志）
 - `GET /api/v1/integrations/reviews/{id}/link`
 - `POST /api/v1/integrations/customer-links`
 - `POST /api/v1/integrations/reviews/{id}/sync`
@@ -28,9 +28,11 @@
 
 ## 写入与幂等
 
-同步只接受已人工确认且已有 `snapshot_id` 的审核。`snapshot_id` 同时作为幂等键；重复提交同一快照直接返回原同步记录。状态为 `pending / syncing / synced / needs_attention / withdrawn`，连接失败不会改写客户资料，可安全重试。
+同步只接受已人工确认且已有 `snapshot_id` 的审核。`snapshot_id` 同时作为幂等键；重复提交同一快照直接返回原同步记录。客户文件、Nowledge 和撤回分别显示状态；总状态为 `pending / syncing / synced / needs_attention / withdrawn`。连接失败不会留下半写文件，可安全重试。
 
-`HermesConnector` 继续按 `/api/insurance-review/v1` 契约调用同机私有桥接服务。桥接服务只监听 Docker 私有网桥，使用独立 `HERMES_CRM_SERVICE_TOKEN`，并以宿主机 `ubuntu` 用户身份写入客户目录。它拒绝覆盖没有受控标记的人工 `保单检视.md`，不公开公网端口，也不接触 Hermes Agent 的模型服务令牌。具体启用步骤见 [v0.5.0 升级说明](HOTFIX_0.5.0_ZH.md)。
+每个客户目录会获得不可变外部 ID；重命名文件夹不会破坏已有关联，复制目录造成 ID 冲突时则拒绝模糊写入。Bridge 使用客户级锁、临时文件和原子替换，拒绝覆盖不带受控标记的人工 `保单检视.md`。
+
+`HermesConnector` 按 `/api/insurance-review/v1` 契约调用同机私有桥接服务。桥接服务只监听 Docker 私有网桥，使用独立 `HERMES_CRM_SERVICE_TOKEN`，并以宿主机 `ubuntu` 用户身份写入客户目录。它不公开公网端口，也不接触 Hermes Agent 的模型服务令牌。具体启用步骤见 [v0.6.0 部署手册](DEPLOYMENT_ZH.md)。
 
 ## AI 授权边界
 

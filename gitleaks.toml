@@ -1,0 +1,12 @@
+title = "Policy Review secret scanning"
+
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "Empty rollback image placeholders are not API credentials"
+targetRules = ["generic-api-key"]
+condition = "AND"
+regexTarget = "match"
+paths = ['''^ops/deploy/policy-review-deploy$''']
+regexes = ['''(?m)^PREVIOUS_API=""\nPREVIOUS_WEB="$''']

@@ -30,6 +30,14 @@ class CustomerCandidateRecord:
     id_suffix: str | None = None
 
 
+@dataclass(frozen=True)
+class SyncStatusRecord:
+    status: str
+    file_status: str
+    memory_status: str
+    withdrawal_status: str
+
+
 class CustomerRepository(Protocol):
     def search_candidates(self, query: CustomerQuery) -> list[CustomerCandidateRecord]: ...
 
@@ -42,6 +50,8 @@ class ReviewRepository(Protocol):
     ) -> str: ...
 
     def get_sync_status(self, external_review_id: str) -> str: ...
+
+    def get_sync_details(self, external_review_id: str) -> SyncStatusRecord: ...
 
     def withdraw_review(self, external_review_id: str) -> None: ...
 
@@ -94,9 +104,9 @@ class HermesConnector(CustomerRepository, ReviewRepository):
     """Adapter for the versioned Hermes contract; disabled until phase-two configuration."""
 
     def __init__(self, settings: Settings):
-        service_token = settings.hermes_crm_service_token or settings.hermes_service_token
+        service_token = settings.hermes_crm_service_token
         if not settings.hermes_base_url or not service_token:
-            raise IntegrationUnavailable("Hermes 地址或服务令牌尚未配置")
+            raise IntegrationUnavailable("Hermes 地址或独立 CRM 服务令牌尚未配置")
         self.base_url = settings.hermes_base_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {service_token}"}
 
@@ -117,9 +127,9 @@ class HermesConnector(CustomerRepository, ReviewRepository):
 
     def search_candidates(self, query: CustomerQuery) -> list[CustomerCandidateRecord]:
         data = self._request(
-            "GET",
+            "POST",
             "/customer-candidates",
-            params={key: value for key, value in query.__dict__.items() if value},
+            json={key: value for key, value in query.__dict__.items() if value},
         )
         return [CustomerCandidateRecord(**item) for item in data.get("items", [])]
 
@@ -138,8 +148,20 @@ class HermesConnector(CustomerRepository, ReviewRepository):
         return str(data["external_review_id"])
 
     def get_sync_status(self, external_review_id: str) -> str:
+        return self.get_sync_details(external_review_id).status
+
+    def get_sync_details(self, external_review_id: str) -> SyncStatusRecord:
         data = self._request("GET", f"/reviews/{external_review_id}")
-        return str(data["status"])
+        status = str(data["status"])
+        return SyncStatusRecord(
+            status=status,
+            file_status=str(data.get("file_status") or status),
+            memory_status=str(data.get("memory_status") or "disabled"),
+            withdrawal_status=str(
+                data.get("withdrawal_status")
+                or ("withdrawn" if status == "withdrawn" else "not_requested")
+            ),
+        )
 
     def withdraw_review(self, external_review_id: str) -> None:
         self._request("DELETE", f"/reviews/{external_review_id}")

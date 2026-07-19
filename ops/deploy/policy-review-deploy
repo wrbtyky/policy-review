@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+VERSION=${1:-}
+API_IMAGE=${2:-}
+WEB_IMAGE=${3:-}
+APP_DIR=${POLICY_REVIEW_APP_DIR:-/opt/policy-review}
+STATE_FILE=$APP_DIR/.release-current
+LOCK_FILE=${POLICY_REVIEW_LOCK_FILE:-/run/lock/policy-review-deploy.lock}
+BACKUP_COMMAND=${POLICY_REVIEW_BACKUP_COMMAND:-/usr/local/sbin/policy-review-backup}
+HEALTH_ATTEMPTS=${POLICY_REVIEW_HEALTH_ATTEMPTS:-30}
+HEALTH_DELAY_SECONDS=${POLICY_REVIEW_HEALTH_DELAY_SECONDS:-4}
+
+[[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
+[[ $API_IMAGE =~ ^ghcr\.io/[a-z0-9._-]+/policy-review-api@sha256:[0-9a-f]{64}$ ]]
+[[ $WEB_IMAGE =~ ^ghcr\.io/[a-z0-9._-]+/policy-review-web@sha256:[0-9a-f]{64}$ ]]
+[[ -f $APP_DIR/docker-compose.yml && -f $APP_DIR/.env.production ]]
+
+exec 9>"$LOCK_FILE"
+flock -n 9 || { echo "已有部署正在运行" >&2; exit 75; }
+
+AVAILABLE_KB=$(df -Pk "$APP_DIR" | awk 'NR==2 {print $4}')
+(( AVAILABLE_KB >= 2097152 )) || { echo "磁盘可用空间不足 2GB" >&2; exit 74; }
+
+cd "$APP_DIR"
+"$BACKUP_COMMAND" --reason pre-deploy
+
+PREVIOUS_VERSION=""
+PREVIOUS_API=""
+PREVIOUS_WEB=""
+if [[ -f $STATE_FILE ]]; then
+  # The file is root-owned, mode 0600 and written only by this script.
+  # shellcheck disable=SC1090
+  source "$STATE_FILE"
+  PREVIOUS_VERSION=${RELEASE_VERSION:-}
+  PREVIOUS_API=${POLICY_REVIEW_API_IMAGE:-}
+  PREVIOUS_WEB=${POLICY_REVIEW_WEB_IMAGE:-}
+else
+  CURRENT_API_CONTAINER=$(docker compose --env-file .env.production ps -q api || true)
+  CURRENT_WEB_CONTAINER=$(docker compose --env-file .env.production ps -q web || true)
+  if [[ -n $CURRENT_API_CONTAINER && -n $CURRENT_WEB_CONTAINER ]]; then
+    PREVIOUS_VERSION=pre-v0.6.0
+    PREVIOUS_API=$(docker inspect --format '{{.Image}}' "$CURRENT_API_CONTAINER")
+    PREVIOUS_WEB=$(docker inspect --format '{{.Image}}' "$CURRENT_WEB_CONTAINER")
+  fi
+fi
+
+deploy_images() {
+  local api=$1 web=$2 migrate=${3:-yes}
+  export POLICY_REVIEW_API_IMAGE=$api
+  export POLICY_REVIEW_WEB_IMAGE=$web
+  docker compose --env-file .env.production config --quiet
+  docker compose --env-file .env.production pull postgres caddy
+  if [[ $api == ghcr.io/* ]]; then docker pull "$api"; else docker image inspect "$api" >/dev/null; fi
+  if [[ $web == ghcr.io/* ]]; then docker pull "$web"; else docker image inspect "$web" >/dev/null; fi
+  if [[ $migrate == yes ]]; then
+    docker compose --env-file .env.production run --rm migrate
+  fi
+  # Migration has already completed. --no-deps prevents an older migration
+  # container from running during rollback against a newer compatible schema.
+  docker compose --env-file .env.production up -d --no-build --no-deps --remove-orphans \
+    api worker hermes-crm-bridge web caddy
+}
+
+write_state() {
+  local version=$1 api=$2 web=$3
+  local temp_state
+  temp_state=$(mktemp "$APP_DIR/.release-current.XXXXXX")
+  {
+    printf 'RELEASE_VERSION=%q\n' "$version"
+    printf 'POLICY_REVIEW_API_IMAGE=%q\n' "$api"
+    printf 'POLICY_REVIEW_WEB_IMAGE=%q\n' "$web"
+    printf 'DEPLOYED_AT=%q\n' "$(date -u +%FT%TZ)"
+  } >"$temp_state"
+  chmod 600 "$temp_state"
+  mv -f "$temp_state" "$STATE_FILE"
+}
+
+persist_env_images() {
+  local api=$1 web=$2 temp_env
+  temp_env=$(mktemp "$APP_DIR/.env.production.XXXXXX")
+  awk -v api="$api" -v web="$web" '
+    BEGIN { api_seen=0; web_seen=0 }
+    /^POLICY_REVIEW_API_IMAGE=/ { print "POLICY_REVIEW_API_IMAGE=" api; api_seen=1; next }
+    /^POLICY_REVIEW_WEB_IMAGE=/ { print "POLICY_REVIEW_WEB_IMAGE=" web; web_seen=1; next }
+    { print }
+    END {
+      if (!api_seen) print "POLICY_REVIEW_API_IMAGE=" api
+      if (!web_seen) print "POLICY_REVIEW_WEB_IMAGE=" web
+    }
+  ' .env.production >"$temp_env"
+  chmod 600 "$temp_env"
+  mv -f "$temp_env" .env.production
+}
+
+wait_ready() {
+  local domain
+  domain=$(sed -n 's/^APP_DOMAIN=//p' .env.production | tail -n1)
+  [[ $domain =~ ^[A-Za-z0-9.-]+$ ]]
+  for _ in $(seq 1 "$HEALTH_ATTEMPTS"); do
+    if curl --fail --silent --show-error --max-time 5 \
+      "https://${domain}/api/health/ready" >/dev/null; then
+      return 0
+    fi
+    sleep "$HEALTH_DELAY_SECONDS"
+  done
+  return 1
+}
+
+if deploy_images "$API_IMAGE" "$WEB_IMAGE" && wait_ready; then
+  persist_env_images "$API_IMAGE" "$WEB_IMAGE"
+  write_state "$VERSION" "$API_IMAGE" "$WEB_IMAGE"
+  echo "部署完成：$VERSION"
+  exit 0
+fi
+
+echo "新版本未通过健康检查，开始回滚容器。" >&2
+if [[ -n $PREVIOUS_API && -n $PREVIOUS_WEB ]]; then
+  deploy_images "$PREVIOUS_API" "$PREVIOUS_WEB" no
+  wait_ready || { echo "回滚后健康检查仍失败，需要人工处理。" >&2; exit 70; }
+  persist_env_images "$PREVIOUS_API" "$PREVIOUS_WEB"
+  write_state "${PREVIOUS_VERSION:-previous}" "$PREVIOUS_API" "$PREVIOUS_WEB"
+  echo "已回滚到：${PREVIOUS_VERSION:-previous}"
+else
+  echo "没有可用的上一版本镜像记录；已保留部署前加密备份。" >&2
+fi
+exit 1

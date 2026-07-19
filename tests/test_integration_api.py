@@ -73,4 +73,7 @@ def test_sync_is_idempotent_and_withdrawable() -> None:
         assert withdrawn.json()["status"] == "withdrawn"
         assert connector.withdrawn == ["hermes-review-1"]
 
-        assert client.delete(f"/api/v1/customers/{customer_id}").status_code == 200
+        deletion = client.delete(f"/api/v1/customers/{customer_id}")
+        assert deletion.status_code == 202
+        assert deletion.json()["status"] == "pending"
+        assert deletion.json()["deletionJobId"]

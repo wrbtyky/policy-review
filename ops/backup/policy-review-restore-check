@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+
+CONFIG=/etc/policy-review/backup.env
+[[ -r $CONFIG ]] || { echo "缺少 $CONFIG" >&2; exit 78; }
+# shellcheck disable=SC1090
+source "$CONFIG"
+: "${R2_RESTIC_REPOSITORY:?}"
+: "${RESTIC_PASSWORD_FILE:?}"
+: "${AWS_ACCESS_KEY_ID:?}"
+: "${AWS_SECRET_ACCESS_KEY:?}"
+[[ -r $RESTIC_PASSWORD_FILE ]]
+export RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}"
+TARGET=$(mktemp -d /var/lib/policy-review-backup/restore-check.XXXXXX)
+trap 'rm -rf -- "$TARGET"' EXIT
+
+restic --repo "$R2_RESTIC_REPOSITORY" check
+restic --repo "$R2_RESTIC_REPOSITORY" restore latest --target "$TARGET"
+SUMS=$(find "$TARGET" -type f -name SHA256SUMS -print -quit)
+[[ -n $SUMS ]]
+(cd "$(dirname "$SUMS")" && sha256sum -c SHA256SUMS >/dev/null)
+DUMP=$(find "$TARGET" -type f -name postgres.dump -print -quit)
+[[ -n $DUMP ]]
+docker run --rm -i postgres:17-alpine pg_restore --list <"$DUMP" >/dev/null
+LEDGER=$(find "$TARGET" -type f -name deletion-tombstones.json -print -quit)
+[[ -n $LEDGER ]]
+python3 -c 'import json,sys; data=json.load(open(sys.argv[1], encoding="utf-8")); assert data.get("schemaVersion") == 1; assert isinstance(data.get("tombstones"), list)' "$LEDGER"
+ARCHIVE=$(find "$TARGET" -type f -name hermes-policy-review.tar.gz -print -quit)
+[[ -z $ARCHIVE ]] || tar -tzf "$ARCHIVE" >/dev/null
+echo "隔离恢复验证通过：$(date -u +%FT%TZ)。未写入生产目录。"

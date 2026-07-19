@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 
@@ -16,59 +17,34 @@ from pypdf import PdfWriter
 
 SAMPLE_PATH = Path(os.getenv("POLICY_REVIEW_SAMPLE_PDF", "__private_sample_not_configured__"))
 SAMPLE_PASSWORD = os.getenv("POLICY_REVIEW_SAMPLE_PASSWORD")
+EXPECTATIONS_PATH = Path(
+    os.getenv("POLICY_REVIEW_SAMPLE_EXPECTATIONS", "__private_expectations_not_configured__")
+)
 
 
 @pytest.mark.skipif(
-    not SAMPLE_PATH.exists() or not SAMPLE_PASSWORD,
-    reason="私密回归样本或密码环境变量未提供",
+    not SAMPLE_PATH.exists() or not SAMPLE_PASSWORD or not EXPECTATIONS_PATH.exists(),
+    reason="私密回归样本、密码或忽略跟踪的期望值文件未提供",
 )
 def test_real_report_regression() -> None:
+    expectations = json.loads(EXPECTATIONS_PATH.read_text(encoding="utf-8"))
     report = parse_pdf(SAMPLE_PATH, SAMPLE_PASSWORD, "private-sample")
-    assert report.summary["policy_count"] == 30
-    assert report.summary["applicant_only"] == 14
-    assert report.summary["insured_only"] == 5
-    assert report.summary["applicant_and_insured"] == 11
-    assert report.summary["total_paid"] == 371_900
-    assert report.summary["cash_value"] == 126_900
-    assert report.summary["account_value"] == 0
-    assert report.summary["dividends"] == 0
-    assert report.summary["future_ten_year_premium"] == 334_789.75
-    assert report.summary["future_total_premium"] == 468_270.75
-    assert len(report.summary["annual_premiums"]) == 10
-    assert len(report.policies) == 30
+    for field, expected in expectations["summary"].items():
+        assert report.summary[field] == expected
+    assert len(report.policies) == expectations["summary"]["policy_count"]
     assert all(policy["product_name"] for policy in report.policies)
     assert all(policy["insured"] for policy in report.policies)
     assert all(policy["effective_date"] for policy in report.policies)
     assert any(policy.get("beneficiary_type") for policy in report.policies)
     assert any(policy.get("riders") for policy in report.policies)
 
-    expected = {
-        "C203**3913": ("友邦优享长伴(2024)终身护理保险", "本人", "2025-03-29"),
-        "C193**9209": ("友邦优享长伴(2025)终身护理保险", "本人", "2025-10-31"),
-        "C162**1182": ('友邦全佑一生"六合一"疾病保险', "配偶-*菲", "2011-08-30"),
-        "C163**5709": ("友邦尊享全佑一生(乐成长版)疾病保险", "子女-*俊佑", "2014-03-14"),
-        "1821**4951": ("和泰宝贝教育年金保险", "子女-*俊佑", "2018-02-06"),
-        "C903**8616": ("友邦全佑倍呵护(2019)重大疾病保险", "子女-*俊佑", "2019-05-31"),
-        "T109**0001": ("友邦守护宝贝(2021)医疗保险", "子女-*俊佑", "2025-08-30"),
-        "T004**0002": ("友邦欣安益(2023)意外伤害保险", "子女-*蔓婕", "2025-09-29"),
-        "H906**3288": ("友邦守护丽人(2021)医疗保险", "配偶-*菲", "2025-10-15"),
-        "2020**335E": ("人保健康悠长保癌症医疗保险(费率可调)", "父母-*永昌", "2025-10-19"),
-        "H171**2031": ("友邦尊享康惠(2020)医疗保险", "子女-*蔓婕", "2025-11-29"),
-        "H906**3301": ("友邦智选逸生医疗保险", "子女-*俊佑", "2026-03-27"),
-        "H909**3068": ("友邦智选逸生医疗保险", "子女-*蔓婕", "2026-03-27"),
-        "H171**1977": ("友邦守护希望特药器械医疗保险", "子女-*蔓婕", "2026-03-31"),
-        "C137**1137": ("友邦优享长伴(2025)终身护理保险", "子女-*蔓婕", "2026-06-26"),
-        "2007**5770": ("国寿稳泰团体年金保险(分红型)", "本人", "2007-12-01"),
-        "2301**2953": ("友邦加惠(2024C)团体定期寿险", "本人", "2026-03-01"),
-    }
     by_number = {policy["policy_number"]: policy for policy in report.policies}
-    for policy_number, values in expected.items():
+    for policy_number, expected in expectations.get("policies", {}).items():
         policy = by_number[policy_number]
-        assert (policy["product_name"], policy["insured"], policy["effective_date"]) == values
-
-    old_policy = next(p for p in report.policies if p["policy_number"] == "T100**0001")
-    assert "平安" in old_policy["insurer"]
-    assert "长寿保险" in old_policy["product_name"].replace("⻓", "长")
+        for field, expected_value in expected.items():
+            assert policy[field] == expected_value
+    for policy_number in expectations.get("requiredPolicyNumbers", []):
+        assert policy_number in by_number
 
 
 def test_multiple_policy_headers_are_paired_with_detail_groups_in_order() -> None:
@@ -133,7 +109,11 @@ def _report_with_policy(**overrides) -> ParsedReport:
         "confidence": 0.9,
     }
     policy.update(overrides)
-    return ParsedReport(summary={"policy_count": 1}, policies=[policy], schedules=[])
+    return ParsedReport(
+        summary={"policy_count": 1, "customer_name": "示例客户"},
+        policies=[policy],
+        schedules=[],
+    )
 
 
 def test_merge_reports_flags_duplicate_policy_conflict() -> None:
@@ -166,3 +146,26 @@ def test_merge_reports_deduplicates_identical_policy_without_conflict() -> None:
     assert len(merged.policies) == 1
     assert merged.policies[0]["source_pages"] == [5, 8]
     assert not any(item["code"] == "DUPLICATE_POLICY_CONFLICT" for item in merged.issues)
+
+
+def test_merge_reports_rejects_different_customer_names() -> None:
+    first = _report_with_policy()
+    second = _report_with_policy(policy_number="P999**9999")
+    first.summary["customer_name"] = "示例客户"
+    second.summary["customer_name"] = "另一客户"
+
+    with pytest.raises(ValueError, match="客户姓名不一致"):
+        merge_reports([first, second])
+
+
+@pytest.mark.parametrize("unknown_name", [None, "", "待确认客户", "未知客户"])
+def test_merge_reports_rejects_any_report_without_reliable_customer_name(
+    unknown_name: str | None,
+) -> None:
+    first = _report_with_policy()
+    second = _report_with_policy(policy_number="P999**9999")
+    first.summary["customer_name"] = "示例客户"
+    second.summary["customer_name"] = unknown_name
+
+    with pytest.raises(ValueError, match="未识别出可靠客户姓名"):
+        merge_reports([first, second])

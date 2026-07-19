@@ -1,0 +1,116 @@
+import {fireEvent, render, screen, waitFor, within} from "@testing-library/react";
+import {afterEach, describe, expect, it, vi} from "vitest";
+import App from "./App";
+import type {Review} from "./types";
+
+const emptyView: Review["view"] = {
+  categories: [], members: [], matrixCategoryKeys: [], matrixCategoryLabels: {}, coverageRows: [],
+  scheduleRows: [], annualRows: [], educationCards: [], allocationCards: [],
+  rateContext: {title: "", subtitle: "", accounts: [], observations: [], disclaimer: ""},
+  insights: {checklist: [], highlights: [], memberAttention: [], primaryConcern: null},
+};
+
+function makeReview(status: "draft" | "confirmed" = "draft"): Review {
+  return {
+    id: "review-1", customer_id: "customer-1", customer_name: "测试客户",
+    status, revision: 3, schema_version: 1,
+    summary: {policy_count: 1, total_paid: 1000, cash_value: 500, account_value: 0, next_year_premium: 0},
+    policies: [{
+      policy_number: "P001", product_name: "原产品", applicant: "测试客户", insured: "测试客户",
+      total_paid: 1000, cash_value: 500, account_value: 0,
+    }],
+    schedules: [], issues: [], view: emptyView, created_at: "2026-07-17T00:00:00Z",
+  };
+}
+
+const json = (value: unknown, status = 200) => new Response(JSON.stringify(value), {
+  status, headers: {"Content-Type": "application/json"},
+});
+
+function authenticatedFetch(initialReview: Review, link: unknown = {enabled: false, linked: false, sync: null}) {
+  let currentReview = initialReview;
+  const requests: Array<{path: string; init?: RequestInit}> = [];
+  const mock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    const path = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+    requests.push({path, init});
+    if (path.endsWith("/api/v1/auth/status")) return json({authDisabled: false, authenticated: true});
+    if (path.endsWith("/api/v1/reviews") && (!init?.method || init.method === "GET")) return json([currentReview]);
+    if (path.endsWith("/api/v1/agent-profile")) return json({display_name: "顾问", phone: null, wechat: null, qr_data_url: null});
+    if (path.endsWith("/api/v1/ai/status")) return json({configured: false, authorized: false, username: "", model: null, reasoningEffort: null, entitlements: [], expiresAt: null});
+    if (path.endsWith("/ai-analysis")) return json(null);
+    if (path.endsWith("/integrations/reviews/review-1/link")) return json(link);
+    if (path.endsWith("/api/v1/reviews/review-1/draft") && init?.method === "PATCH") {
+      const body = JSON.parse(String(init.body));
+      currentReview = {...currentReview, ...body, revision: currentReview.revision! + 1};
+      return json(currentReview);
+    }
+    return json({detail: `unexpected ${path}`}, 404);
+  });
+  vi.stubGlobal("fetch", mock);
+  return {mock, requests};
+}
+
+afterEach(() => {
+  window.sessionStorage.clear();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe("App", () => {
+  it("以服务端 authenticated 状态为准，未登录时不读取客户报告", async () => {
+    const mock = vi.fn().mockResolvedValue(json({authDisabled: false, authenticated: false}));
+    vi.stubGlobal("fetch", mock);
+    render(<App />);
+
+    expect(await screen.findByRole("heading", {name: "登录衡见"})).toBeInTheDocument();
+    expect(mock).toHaveBeenCalledOnce();
+    expect(String(mock.mock.calls[0][0])).toContain("/api/v1/auth/status");
+  });
+
+  it("保存逐保单修改时发送后端要求的 schema_version 与 revision", async () => {
+    window.sessionStorage.setItem("policy-review-consent", "privacy-v2");
+    const {requests} = authenticatedFetch(makeReview());
+    render(<App />);
+
+    fireEvent.change(await screen.findByLabelText("产品名称"), {target: {value: "人工确认产品"}});
+    fireEvent.click(screen.getByRole("button", {name: "保存全部修改并重新计算"}));
+
+    await waitFor(() => expect(requests.some(({path, init}) => path.endsWith("/draft") && init?.method === "PATCH")).toBe(true));
+    const request = requests.find(({path, init}) => path.endsWith("/draft") && init?.method === "PATCH")!;
+    expect(JSON.parse(String(request.init?.body))).toMatchObject({
+      schema_version: 1,
+      revision: 3,
+      policies: [{product_name: "人工确认产品", review_state: "edited"}],
+    });
+  });
+
+  it("分别展示 Hermes 三类状态，并在未加密导出前二次确认", async () => {
+    window.sessionStorage.setItem("policy-review-consent", "privacy-v2");
+    const {requests} = authenticatedFetch(makeReview("confirmed"), {
+      enabled: true, linked: true, externalCustomerId: "hermes-1", confirmedBy: "admin",
+      confirmedAt: "2026-07-17T00:00:00Z",
+      sync: {
+        status: "needs_attention", external_review_id: "external-review-1", error_code: "MEMORY_TIMEOUT",
+        file_status: "synced", memory_status: "needs_attention", withdrawal_status: "not_requested",
+      },
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    render(<App />);
+
+    const statusGrid = await screen.findByLabelText("Hermes 同步状态");
+    expect(within(statusGrid).getByText("已同步")).toBeInTheDocument();
+    expect(within(statusGrid).getByText("需处理")).toBeInTheDocument();
+    expect(within(statusGrid).getByText("未请求")).toBeInTheDocument();
+
+    const initialStatusReads = requests.filter(({path}) => path.endsWith("/integrations/reviews/review-1/link")).length;
+    fireEvent.click(screen.getByRole("button", {name: "刷新同步状态"}));
+    await waitFor(() => expect(
+      requests.filter(({path}) => path.endsWith("/integrations/reviews/review-1/link")).length,
+    ).toBe(initialStatusReads + 1));
+
+    fireEvent.click(screen.getByRole("button", {name: "PDF（未加密）"}));
+    fireEvent.click(screen.getByRole("button", {name: "长图（未加密）"}));
+    expect(confirm).toHaveBeenCalledTimes(2);
+    expect(requests.some(({path}) => path.endsWith("/exports"))).toBe(false);
+  });
+});

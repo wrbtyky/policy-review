@@ -2,7 +2,12 @@ from dataclasses import replace
 
 import app.main as main_module
 import pytest
-from app.config import get_settings
+from app.config import (
+    SECRET_FILE_LIMIT_BYTES,
+    get_settings,
+    prepare_runtime_directories,
+    read_env_or_file,
+)
 
 
 def test_production_rejects_development_credentials() -> None:
@@ -73,3 +78,94 @@ async def test_production_lifespan_does_not_auto_create_schema(monkeypatch) -> N
     monkeypatch.setattr(main_module, "create_schema", unexpected_create_schema)
     async with main_module.lifespan(main_module.app):
         pass
+
+
+def test_secret_can_be_loaded_from_file(monkeypatch, tmp_path) -> None:
+    secret_file = tmp_path / "admin-password"
+    secret_file.write_text("a-secret-from-docker\n", encoding="utf-8")
+    monkeypatch.delenv("APP_ADMIN_PASSWORD", raising=False)
+    monkeypatch.setenv("APP_ADMIN_PASSWORD_FILE", str(secret_file))
+
+    assert read_env_or_file("APP_ADMIN_PASSWORD") == "a-secret-from-docker"
+
+    # Docker Compose may emit the optional direct variable as an empty string.
+    monkeypatch.setenv("APP_ADMIN_PASSWORD", "")
+    assert read_env_or_file("APP_ADMIN_PASSWORD") == "a-secret-from-docker"
+
+
+def test_secret_file_rejects_ambiguous_empty_and_oversized_values(monkeypatch, tmp_path) -> None:
+    secret_file = tmp_path / "secret"
+    secret_file.write_text("file-secret", encoding="utf-8")
+    monkeypatch.setenv("TEST_SECRET", "environment-secret")
+    monkeypatch.setenv("TEST_SECRET_FILE", str(secret_file))
+    with pytest.raises(RuntimeError, match="only one"):
+        read_env_or_file("TEST_SECRET")
+
+    monkeypatch.delenv("TEST_SECRET")
+    secret_file.write_text("\n", encoding="utf-8")
+    with pytest.raises(RuntimeError, match="must not be empty"):
+        read_env_or_file("TEST_SECRET")
+
+    secret_file.write_bytes(b"x" * (SECRET_FILE_LIMIT_BYTES + 1))
+    with pytest.raises(RuntimeError, match="64 KiB"):
+        read_env_or_file("TEST_SECRET")
+
+
+def test_worker_production_validation_does_not_require_api_or_ai_secrets() -> None:
+    worker = replace(
+        get_settings(),
+        env="production",
+        auth_disabled=True,
+        admin_password="change-me",
+        session_secret="development-only-secret",
+        allowed_origins=(),
+        ai_feature_enabled=True,
+        ai_license_secret=None,
+        hermes_model_gateway_url=None,
+        hermes_service_token=None,
+    )
+
+    worker.validate_for_startup(component="worker")
+
+
+def test_integration_requires_dedicated_crm_token() -> None:
+    unsafe = replace(
+        get_settings(),
+        env="production",
+        auth_disabled=False,
+        admin_password="a-strong-production-password",
+        session_secret="test-only-key-not-a-production-secret",
+        allowed_origins=("https://review.example.com",),
+        integration_enabled=True,
+        hermes_base_url="http://hermes.internal:8788",
+        hermes_service_token="model-token-that-is-long-enough-1234",
+        hermes_crm_service_token=None,
+    )
+
+    with pytest.raises(RuntimeError, match="HERMES_CRM_SERVICE_TOKEN"):
+        unsafe.validate_for_startup(component="worker")
+
+
+def test_reading_settings_does_not_create_runtime_directories(
+    monkeypatch, tmp_path
+) -> None:
+    temp_dir = tmp_path / "missing-temp" / "uploads"
+    output_dir = tmp_path / "missing-output"
+    database_path = tmp_path / "missing-data" / "review.db"
+    monkeypatch.setenv("APP_TEMP_DIR", str(temp_dir))
+    monkeypatch.setenv("APP_OUTPUT_DIR", str(output_dir))
+    monkeypatch.setenv("APP_DATABASE_URL", f"sqlite:///{database_path.as_posix()}")
+    get_settings.cache_clear()
+
+    settings = get_settings()
+
+    assert not temp_dir.exists()
+    assert not output_dir.exists()
+    assert not database_path.parent.exists()
+
+    prepare_runtime_directories(settings)
+
+    assert temp_dir.is_dir()
+    assert output_dir.is_dir()
+    assert database_path.parent.is_dir()
+    get_settings.cache_clear()

@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+COMMAND=${SSH_ORIGINAL_COMMAND:-}
+PATTERN='^deploy (v[0-9]+\.[0-9]+\.[0-9]+) (ghcr\.io/[a-z0-9._-]+/policy-review-api@sha256:[0-9a-f]{64}) (ghcr\.io/[a-z0-9._-]+/policy-review-web@sha256:[0-9a-f]{64})$'
+if [[ ! $COMMAND =~ $PATTERN ]]; then
+  echo "拒绝：该密钥只能部署已签名的保单检视镜像。" >&2
+  exit 64
+fi
+
+exec sudo -n /usr/local/libexec/policy-review-deploy \
+  "${BASH_REMATCH[1]}" "${BASH_REMATCH[2]}" "${BASH_REMATCH[3]}"

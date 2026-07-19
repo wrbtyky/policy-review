@@ -1,239 +1,210 @@
-# 保单检视系统：SelfEve 服务器专用部署说明
+# 保单检视系统 v0.6.0：零代码部署手册
 
-这份说明已经按你的服务器和域名填写好，面向没有代码经验的使用者。当前采用：
+这份手册已经按你的实际环境写好：
 
-- 一台全新的 Ubuntu 22.04 或 Ubuntu 24.04 云服务器；
-- 服务器地址：`43.162.107.129`；
-- 登录账号：`ubuntu`，SSH 会在连接时让你自己输入密码；
-- Cloudflare 域名区域：`selfeve.com`；
-- 保单检视专用地址：`review.selfeve.com`；
-- 你在 Windows 电脑上拿到了源码部署包；
-- 先部署“独立服务器版”，暂时不接 Hermes，也不开 AI。
+- 服务器：`43.162.107.129`
+- 登录账号：`ubuntu`
+- 域名：`review.selfeve.com`
+- 域名托管：Cloudflare 的 `selfeve.com`
+- 项目目录：`/opt/policy-review`
+- Hermes 客户目录：`/home/ubuntu/hermes-workspaces/customers`
+- 服务器公网 80 端口：已由 Hermes 的系统 Caddy 使用
 
-请从头到尾按顺序操作。每完成一步再进入下一步，不要跳步。
+所有命令都可以逐段复制。看到“检查结果正确”以后，再继续下一步。
 
-## 一、开始前先记住 6 条规则
+## 0. 先记住四件事
 
-1. 本文已经写入你的服务器 IP、账号和专用域名，不需要再替换这些内容。
-2. SSH 密码只在连接时由你输入，本文、配置模板和部署包都不会保存服务器密码。
-3. 密码、`.env.production`、数据库备份和客户 PDF 都不能发给别人，也不要截图发到群里。
-4. 任何报错都不要执行 `docker compose down -v`，其中 `-v` 可能删除数据库。
-5. 第一次部署成功前，不要上传真实客户 PDF；先用测试资料检查登录和 HTTPS。
-6. 现有 Hermes 的系统 Caddy 已占用 80；不要修改 `/etc/caddy/Caddyfile`。保单系统只使用公网 443，启动前必须确认 443 空闲。
+1. 不要执行 `docker compose down -v`。其中 `-v` 会删除数据库卷。
+2. 不要把 `.env.production`、PDF、数据库、备份密码或 Token 上传到 GitHub。
+3. 本系统的容器不占用公网 80；它保留 Hermes Caddy，只使用公网 443 和本机 `127.0.0.1:18080`。
+4. AI 默认关闭。PDF 解析、人工校对、报告导出和 Hermes 客户归档都不需要 AI。
 
-## 二、准备好这 5 项信息
+## 1. 在 Cloudflare 检查二级域名
 
-先在纸上或密码管理器里记录：
+打开 <https://dash.cloudflare.com/>，进入 `selfeve.com` → `DNS` → `Records`。
 
-| 项目 | 示例 | 你的实际内容 |
-| --- | --- | --- |
-| 服务器公网 IP | `43.162.107.129` | 已填写 |
-| SSH 用户名 | `ubuntu` | 已填写 |
-| SSH 密码 | 连接时由你输入 | 不写入文档 |
-| Cloudflare 域名区域 | `selfeve.com` | 已确定 |
-| 系统访问域名 | `review.selfeve.com` | 待添加 DNS 记录 |
-| 部署包 | `policy-review-v0.4.0-source.zip` | 已提供 |
+应有下面这条记录：
 
-服务器建议至少具备：2 核 CPU、4 GB 内存、30 GB 可用磁盘。正式存放客户资料前，请在云厂商控制台确认系统盘或数据盘已经启用静态加密。
-
-## 三、设置域名和云服务器防火墙
-
-### 第 1 步：在 Cloudflare 添加专用子域名
-
-`www.selfeve.com` 本身已经是 `selfeve.com` 的一个子域名。为了不影响现在或将来的官网，我们另外创建 `review.selfeve.com`，专门用于保单检视。
-
-1. 打开 [Cloudflare 控制台](https://dash.cloudflare.com/)并登录；
-2. 在网站列表中点击 `selfeve.com`，不是点击或新建 `www.selfeve.com`；
-3. 左侧点击 `DNS`，再点击 `Records`；
-4. 点击 `Add record`；
-5. 按下面的表格填写；
-6. 点击 `Save`。
-
-| 设置项 | 填写内容 |
+| 项目 | 内容 |
 | --- | --- |
-| 记录类型 | `A` |
-| Name/名称 | `review` |
-| IPv4 address/内容 | `43.162.107.129` |
-| Proxy status/代理状态 | `DNS only`，灰色云朵 |
+| Type | `A` |
+| Name | `review` |
+| IPv4 address | `43.162.107.129` |
+| Proxy status | `DNS only`，灰色云朵 |
 | TTL | `Auto` |
 
-如果已经存在名称为 `review` 的记录，不要重复添加，先核对原记录用途；确认无其他用途后再编辑成上面的内容。不要修改 `www`、`@`、邮件 MX 或其他已有记录。
-
-这里建议保持灰色云朵 `DNS only`：客户 PDF 会直接通过 HTTPS 进入你的服务器，不经过 Cloudflare HTTP 代理，数据处理边界更简单。DNS only 会公开服务器 IP，这是明确权衡；后续若要启用橙色云朵，必须先完成隐私、安全和上传限制评估。
-
-服务器没有配置 IPv6 时，不要给 `review` 添加 AAAA 记录；错误的 AAAA 记录可能导致部分设备访问失败。
-
-在 Windows PowerShell 中检查：
+不要修改 `www`、`@`、MX 邮件记录。Windows PowerShell 检查：
 
 ```powershell
 nslookup review.selfeve.com
 ```
 
-输出中的 Address 应该包含 `43.162.107.129`。若不是，先等待 DNS 生效，不要继续启动网站。
+结果里出现 `43.162.107.129` 即可。首版保持灰色云朵，避免客户 PDF 经过 Cloudflare HTTP 代理。
 
-### 可选：以后如果要开启 Cloudflare 橙色云朵
+## 2. 登录服务器并做只读检查
 
-首版先不要开启。将来确实需要 Cloudflare 代理时，应先确认 Caddy 已经为 `review.selfeve.com` 取得有效证书，再到 Cloudflare 的 `SSL/TLS` → `Overview` 选择 `Full (strict)`，然后把 DNS 记录改为 `Proxied`。不要使用 `Flexible`。启用后，客户上传内容会经过 Cloudflare，必须重新确认数据合规和服务套餐的上传限制。
-
-### 第 2 步：开放必要端口
-
-在云厂商的“安全组”“防火墙”或“入站规则”中开放：
-
-| 端口 | 协议 | 来源 | 用途 |
-| --- | --- | --- | --- |
-| 22 | TCP | 最好只允许你当前的公网 IP | 远程管理服务器 |
-| 80 | TCP | 所有人 | 已由 Hermes 的系统 Caddy 使用，保持现状 |
-| 443 | TCP | 所有人 | 保单检视 HTTPS 和证书 TLS-ALPN 验证 |
-
-不要开放 PostgreSQL、Redis、API 或 `18080`。本项目新增的公网监听只有 443；`18080` 只绑定 `127.0.0.1`，用于容器内部 HTTP 监听，不对公网开放。
-
-## 四、登录服务器并确认系统
-
-在 Windows PowerShell 中执行：
+Windows PowerShell：
 
 ```powershell
 ssh ubuntu@43.162.107.129
 ```
 
-第一次连接可能询问是否继续，确认显示的是 `43.162.107.129` 后输入 `yes`。随后由你自己输入服务器密码；输入密码时屏幕不会显示字符，这是正常现象，密码不会被写进本文或部署包。
-
-登录后执行：
+输入密码时屏幕不会显示字符，这是正常现象。登录后执行：
 
 ```bash
 whoami
-cat /etc/os-release
+echo "$HOME"
+sudo ss -lntp | grep -E ':(80|443)\s' || true
 ```
 
-确认输出中有 `Ubuntu`，版本是 22.04 或 24.04。如果不是 Ubuntu，先停止操作，不要硬套下面的命令。
+正确结果：账号是 `ubuntu`，HOME 是 `/home/ubuntu`，80 端口显示 Hermes/Caddy。若 443 已被其他程序占用，先停止部署并查明用途。
 
-### 核对现有 Hermes 和空闲端口
+## 3. 检查 Docker，缺少时才安装
 
-根据已经提供的服务器输出，当前结构已经确认：
-
-- `/etc/caddy/Caddyfile` 由 `acli hermes webui` 自动管理，明确禁止手工修改；
-- 系统 Caddy 占用公网 80，并配置在 16926 提供 Hermes HTTPS；
-- 公网 443 没有显示监听；
-- Docker 尚未安装。
-
-不要停止系统 Caddy，也不要修改 `/etc/caddy/Caddyfile`。再次执行：
+先执行：
 
 ```bash
-sudo ss -lntp | grep -E ':(443|18080)\s'
-```
-
-- 如果没有任何输出：443 和本机 18080 都空闲，可以继续；
-- 如果有任何输出：立即停止并保存输出，不要关闭占用端口的程序。
-
-本方案不会把保单系统写进 acli 管理的 Caddyfile。Docker 内的新 Caddy 使用公网 443；其内部 80 映射到 `127.0.0.1:18080`，因此不会与 Hermes 的公网 80 冲突。
-
-## 五、安装 Docker 和 Docker Compose
-
-下面的安装方式来自 Docker 官方 Ubuntu 软件源。请整块复制执行。
-
-### 第 1 步：安装基础工具
-
-```bash
-sudo apt update
-sudo apt install -y ca-certificates curl unzip openssl
-```
-
-看到命令结束并重新出现输入提示符，表示完成。
-
-### 第 2 步：添加 Docker 官方软件源
-
-```bash
-sudo install -m 0755 -d /etc/apt/keyrings
-sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
-sudo chmod a+r /etc/apt/keyrings/docker.asc
-
-sudo tee /etc/apt/sources.list.d/docker.sources > /dev/null <<EOF
-Types: deb
-URIs: https://download.docker.com/linux/ubuntu
-Suites: $(. /etc/os-release && echo "${UBUNTU_CODENAME:-$VERSION_CODENAME}")
-Components: stable
-Architectures: $(dpkg --print-architecture)
-Signed-By: /etc/apt/keyrings/docker.asc
-EOF
-
-sudo apt update
-```
-
-### 第 3 步：安装并启动 Docker
-
-```bash
-sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-sudo systemctl enable --now docker
-```
-
-### 第 4 步：验证 Docker
-
-```bash
-sudo docker run --rm hello-world
+docker --version
 sudo docker compose version
 ```
 
-第一条命令看到 `Hello from Docker!`，第二条看到 Docker Compose 版本号，就可以继续。
+两条都有版本号：直接进入第 4 节，不要重复安装。
 
-## 六、把部署包上传到服务器
+如果显示 `command not found`，执行：
 
-这一步在你自己的 Windows 电脑上操作，不是在服务器里操作。
-
-打开一个新的 Windows PowerShell 窗口。保留刚才的服务器窗口不要关闭。
-
-### 使用密码登录服务器时
-
-```powershell
-scp "D:\保单检视\release\policy-review-v0.4.0-source.zip" ubuntu@43.162.107.129:/tmp/
-scp "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+```bash
+sudo apt-get update
+sudo apt-get install -y ca-certificates curl
+sudo install -m 0755 -d /etc/apt/keyrings
+sudo curl -fsSL https://download.docker.com/linux/ubuntu/gpg -o /etc/apt/keyrings/docker.asc
+sudo chmod a+r /etc/apt/keyrings/docker.asc
+echo "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.asc] https://download.docker.com/linux/ubuntu $(. /etc/os-release && echo \"$VERSION_CODENAME\") stable" | sudo tee /etc/apt/sources.list.d/docker.list >/dev/null
+sudo apt-get update
+sudo apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+sudo systemctl enable --now docker
+sudo docker run --rm hello-world
 ```
 
-### 使用密钥文件登录服务器时
+最后看到 `Hello from Docker!` 即可。
 
-```powershell
-scp -i "C:\你的密钥目录\server.pem" "D:\保单检视\release\policy-review-v0.4.0-source.zip" ubuntu@43.162.107.129:/tmp/
-scp -i "C:\你的密钥目录\server.pem" "D:\保单检视\release\SHA256SUMS.txt" ubuntu@43.162.107.129:/tmp/
+## 4. 先备份当前线上版本
+
+如果 `/opt/policy-review` 已经存在，执行：
+
+```bash
+cd /opt/policy-review
+sudo install -d -m 0700 /var/backups/policy-review-manual
+BACKUP=/var/backups/policy-review-manual/before-v0.6.0-$(date +%Y%m%d-%H%M%S).dump
+sudo docker compose --env-file .env.production exec -T postgres \
+  pg_dump -U policy_review -d policy_review --format=custom | sudo tee "$BACKUP" >/dev/null
+sudo chmod 0600 "$BACKUP"
+sudo ls -lh "$BACKUP"
 ```
 
-两种方式选择一种即可。你的账号和 IP 已经填好；使用密钥方式时只需替换密钥路径。使用密码方式时，PowerShell 会让你自己输入服务器密码。
+看到一个不是 0 字节的 `.dump` 文件再继续。该命令不会停止当前网站。
 
-## 七、校验并解压部署包
+## 5. 把项目保存到私人 GitHub
 
-回到已经登录服务器的窗口，执行：
+这一步在你的 Windows 电脑执行，不是在服务器执行。
+
+### 5.1 安装并登录 GitHub CLI
+
+```powershell
+winget install --id GitHub.cli
+gh auth login
+gh auth status
+```
+
+登录时选择 `GitHub.com`、`HTTPS`、`Login with a web browser`。确认 `gh auth status` 显示已登录。
+
+进入项目目录：
+
+```powershell
+Set-Location 'D:\保单检视'
+git status
+```
+
+确认密钥检查通过后创建私人仓库：
+
+```powershell
+uv run python scripts/scan_tracked_secrets.py
+gh repo create policy-review --private --source . --remote origin
+git push -u origin main
+git push -u origin agent/v0.6.0-hardening
+gh pr create --draft --base main --head agent/v0.6.0-hardening --title "release: policy-review v0.6.0"
+```
+
+仓库必须显示 `Private`。如果仓库名已经存在，不要覆盖，先检查 `git remote -v`。等自动检查全部通过后，再在 GitHub 网页中合并这个 Pull Request。
+
+### 5.2 保护 main 分支
+
+GitHub 仓库 → `Settings` → `Rules` → `Rulesets` → `New branch ruleset`：
+
+- Target branch：`main`
+- Require a pull request before merging：开启
+- Require status checks：选择 CI 的 backend、frontend、supply-chain、containers
+- Block force pushes 和 deletions：开启
+
+某些私人仓库套餐不能强制审批时，仍坚持只从功能分支合并，不直接改 `main`。
+
+### 5.3 首次把 v0.6.0 的部署文件送到服务器
+
+GitHub 的镜像部署会使用服务器现有的 `docker-compose.yml` 和运维脚本，因此第一次升级必须先把 v0.6.0 源码安全复制到 `/opt/policy-review`。以后正常发布镜像时不再重复此步骤。
+
+Windows 项目目录执行：
+
+```powershell
+git archive --format=zip --output "$env:TEMP\policy-review-v0.6.0-source.zip" HEAD
+Get-FileHash "$env:TEMP\policy-review-v0.6.0-source.zip" -Algorithm SHA256
+scp "$env:TEMP\policy-review-v0.6.0-source.zip" ubuntu@43.162.107.129:/tmp/
+```
+
+把 PowerShell 显示的 SHA256 记在纸上。服务器执行：
 
 ```bash
 cd /tmp
-sha256sum -c SHA256SUMS.txt
+sha256sum policy-review-v0.6.0-source.zip
 ```
 
-必须看到：
-
-```text
-policy-review-v0.4.0-source.zip: OK
-```
-
-如果显示 `FAILED`，不要继续，重新上传文件。
-
-校验成功后执行：
+确认两边 SHA256 完全相同，再执行：
 
 ```bash
-sudo mkdir -p /opt/policy-review
-sudo unzip -o /tmp/policy-review-v0.4.0-source.zip -d /opt/policy-review
-sudo chown -R "$(id -u):$(id -g)" /opt/policy-review
-cd /opt/policy-review
-pwd
+sudo apt-get update
+sudo apt-get install -y unzip rsync
+rm -rf /tmp/policy-review-v0.6.0
+mkdir /tmp/policy-review-v0.6.0
+unzip -q /tmp/policy-review-v0.6.0-source.zip -d /tmp/policy-review-v0.6.0
+sudo install -d -m 0755 /opt/policy-review
+sudo rsync -a --delete \
+  --exclude='.env.production' \
+  --exclude='.release-current' \
+  /tmp/policy-review-v0.6.0/ /opt/policy-review/
+sudo chown -R ubuntu:ubuntu /opt/policy-review
+rm -rf /tmp/policy-review-v0.6.0 /tmp/policy-review-v0.6.0-source.zip
 ```
 
-最后一条命令应输出：
+原有 `.env.production` 会保留。`--delete` 只清理旧源码文件，不会删除 Docker 数据库卷或 `/var/backups`。
+
+## 6. 配置生产环境文件
+
+服务器执行：
+
+```bash
+cd /opt/policy-review
+sudo cp -n .env.production.example .env.production
+sudo chmod 600 .env.production
+sudo nano .env.production
+```
+
+至少替换下面三项：
 
 ```text
-/opt/policy-review
+POSTGRES_PASSWORD=执行 openssl rand -hex 24 得到的值
+APP_ADMIN_PASSWORD=执行 openssl rand -hex 16 得到的值
+APP_SESSION_SECRET=执行 openssl rand -hex 32 得到的值
 ```
 
-从这一步开始，后面的服务器命令都要先确认自己位于 `/opt/policy-review`。
-
-## 八、生成 3 个密码并保存
-
-依次执行下面三条命令。每条都会生成一串随机字符：
+每个密码都单独生成，不要复用：
 
 ```bash
 openssl rand -hex 24
@@ -241,365 +212,253 @@ openssl rand -hex 16
 openssl rand -hex 32
 ```
 
-把三串字符保存进密码管理器，并分别标记：
+同时确认：
 
-1. 第一串：`POSTGRES_PASSWORD`，数据库内部密码；
-2. 第二串：`APP_ADMIN_PASSWORD`，你登录网页时使用；
-3. 第三串：`APP_SESSION_SECRET`，系统内部会话密钥，不用于登录。
-
-不要把三串字符设成一样。数据库密码请保持为上面命令生成的十六进制字符，不要自行加入 `@`、`:`、`/`、`#` 等符号。
-
-## 九、填写生产配置
-
-先复制配置模板：
-
-```bash
-cd /opt/policy-review
-cp .env.production.example .env.production
-nano .env.production
-```
-
-在编辑器中修改以下内容：
-
-```dotenv
+```text
 APP_DOMAIN=review.selfeve.com
 APP_HTTP_BIND=127.0.0.1:18080
-POSTGRES_PASSWORD=第一串随机字符
-APP_ENV=production
 APP_ALLOWED_ORIGINS=https://review.selfeve.com
 APP_AUTH_DISABLED=false
-APP_ADMIN_USERNAME=admin
-APP_ADMIN_PASSWORD=第二串随机字符
-APP_SESSION_SECRET=第三串随机字符
-APP_TOTP_SECRET=
+APP_DATA_RETENTION_DAYS=7
+APP_MAX_UPLOAD_CONCURRENCY=2
+APP_AI_FEATURE_ENABLED=false
 ```
 
-注意：
+保存 nano：按 `Ctrl+O`、回车，再按 `Ctrl+X`。
 
-- `APP_DOMAIN` 只写域名，不写 `https://`，末尾不加 `/`；
-- `APP_HTTP_BIND=127.0.0.1:18080` 保持不变，它用于避开 Hermes 已占用的公网 80；
-- `APP_ALLOWED_ORIGINS` 必须写 `https://` 加同一个域名，末尾不加 `/`；
-- 首次部署让 `APP_TOTP_SECRET` 保持空白，避免把自己锁在系统外；
-- `APP_INTEGRATION_ENABLED=false` 保持不变；
-- `APP_AI_FEATURE_ENABLED=false` 保持不变；
-- `OPENAI_API_KEY` 和 Hermes 相关项目全部留空；
-- 不要修改已经锁定的模型名称和推理等级。
-
-在 nano 中保存：按 `Ctrl+O`，按回车确认文件名，再按 `Ctrl+X` 退出。
-
-限制配置文件只能由当前用户读取：
+只检查配置，不启动：
 
 ```bash
-chmod 600 .env.production
-```
-
-检查是否还遗留模板内容：
-
-```bash
-grep -n 'replace-with' .env.production
-```
-
-正确情况下，这条命令不应输出任何内容。如果有输出，重新执行 `nano .env.production` 修改。
-
-## 十、检查配置并启动系统
-
-### 第 1 步：只检查配置，不启动
-
-```bash
-cd /opt/policy-review
 sudo docker compose --env-file .env.production config --quiet
 ```
 
-没有输出并回到提示符，表示配置格式通过。若提示 `POSTGRES_PASSWORD is required`，说明密码没有正确写进 `.env.production`。
+没有输出就是正确。若报变量缺失，回到 `.env.production` 补齐。
 
-### 第 2 步：构建程序
+## 7. 配置 Cloudflare R2 加密备份
 
-```bash
-sudo docker compose --env-file .env.production build
-```
+### 7.1 在 Cloudflare 创建存储桶
 
-第一次通常需要几分钟，会下载镜像并编译前后端。只要仍在出现新内容，就继续等待，不要关闭窗口。
+Cloudflare 控制台 → `R2 Object Storage`：
 
-### 第 3 步：后台启动
+1. 创建存储桶 `policy-review-backups`；
+2. 创建只允许该存储桶读写的 R2 API Token；
+3. 记下账户 ID、Access Key ID 和 Secret Access Key；
+4. 不要把三个值发到聊天、GitHub或截图里。
 
-```bash
-sudo docker compose --env-file .env.production up -d
-```
-
-### 第 4 步：查看所有容器状态
+### 7.2 在服务器安装 restic
 
 ```bash
-sudo docker compose --env-file .env.production ps -a
+sudo apt-get update
+sudo apt-get install -y restic
+restic version
 ```
 
-正常状态：
-
-- `postgres`、`redis`、`api`、`worker`、`web`、`caddy` 显示 `Up` 或 `running`；
-- `migrate` 显示 `Exited (0)` 是正常的，它只负责升级数据库，执行成功后就会退出；
-- 如果 `migrate` 是 `Exited (1)`，不要继续使用，查看后面的“常见问题”。
-
-检查数据库迁移日志：
-
-```bash
-sudo docker compose --env-file .env.production logs --tail=100 migrate
-```
-
-## 十一、检查 HTTPS 和网页
-
-先在服务器中执行（域名已经替你填写好）：
-
-```bash
-curl -fsS https://review.selfeve.com/api/health
-```
-
-首次启动时 Caddy 需要自动申请 HTTPS 证书，可能要等待 1—3 分钟。如果第一次执行失败，先等待 60 秒再试一次；仍失败再查看“常见问题”。
-
-本服务器的公网 80 由 Hermes 使用，所以保单系统会通过公网 443 的 TLS-ALPN 完成证书验证。打开系统时必须输入完整地址 `https://review.selfeve.com`；不要只输入域名或使用 `http://`，因为公网 80 不由保单系统负责跳转。
-
-正常会看到类似：
-
-```json
-{"status":"ok","version":"0.4.0","ai":{"enabled":false,"entitlements":[]},"integration":{"enabled":false},"retention":{"days":7}}
-```
-
-然后在手机或电脑浏览器打开：
-
-```text
-https://review.selfeve.com
-```
-
-使用以下信息登录：
-
-- 用户名：`.env.production` 中的 `APP_ADMIN_USERNAME`；
-- 密码：你保存的第二串 `APP_ADMIN_PASSWORD`。
-
-浏览器地址栏必须出现 HTTPS 小锁或安全标志。确认能登录后，先用测试 PDF 完成一次上传、解析、确认和导出，再使用真实客户资料。
-
-部署完成后，程序运行在云服务器上。你可以关闭 Windows 电脑和 Codex，不会影响服务器继续运行。
-
-## 十二、以后最常用的 6 条命令
-
-每次先进入项目目录：
+### 7.3 填写备份配置
 
 ```bash
 cd /opt/policy-review
+sudo install -d -m 0700 /etc/policy-review
+sudo cp ops/backup/backup.env.example /etc/policy-review/backup.env
+sudo sh -c 'openssl rand -hex 32 > /etc/policy-review/restic-password'
+sudo chmod 600 /etc/policy-review/backup.env /etc/policy-review/restic-password
+sudo nano /etc/policy-review/backup.env
 ```
 
-查看状态：
+把 `你的Cloudflare账户ID` 和两项 R2 密钥替换成真实值。其他路径保持不变。
+
+安装定时任务并立即测试：
 
 ```bash
-sudo docker compose --env-file .env.production ps -a
+sudo bash ops/backup/install-backup.sh
+sudo /usr/local/sbin/policy-review-backup --reason first-test
+sudo /usr/local/sbin/policy-review-restore-check
 ```
 
-查看最近日志：
+应依次看到“加密备份完成”和“隔离恢复验证通过”。备份和 R2 快照最长保留 7 天；恢复验证只写隔离临时目录，不覆盖生产客户资料。
+
+## 8. 配置私人 GHCR 镜像拉取
+
+在 GitHub 创建一个只拥有 `read:packages` 的专用令牌。服务器执行下面命令，用户名换成你的 GitHub 用户名；令牌在提示时粘贴，不要写进命令历史：
 
 ```bash
-sudo docker compose --env-file .env.production logs --tail=200
+sudo docker login ghcr.io -u 你的GitHub用户名
 ```
 
-只看 API 日志：
+提示 `Password` 时粘贴专用令牌。出现 `Login Succeeded` 即可。登录信息只保存在服务器 root 的 Docker 配置中。
+
+## 9. 安装受限部署账号
+
+Windows PowerShell 生成一把只用于部署的密钥：
+
+```powershell
+ssh-keygen -t ed25519 -f "$HOME\.ssh\policy_review_deploy" -C "policy-review-github-actions"
+scp "$HOME\.ssh\policy_review_deploy.pub" ubuntu@43.162.107.129:/tmp/policy_review_deploy.pub
+```
+
+服务器执行：
 
 ```bash
+cd /opt/policy-review
+sudo bash ops/deploy/install-deployer.sh /tmp/policy_review_deploy.pub
+rm /tmp/policy_review_deploy.pub
+```
+
+该账号不能获得普通终端，只能把符合格式的 GHCR 镜像摘要交给固定部署脚本。
+
+## 10. 给 GitHub Actions 填写部署秘密
+
+GitHub 仓库 → `Settings` → `Secrets and variables` → `Actions`，添加：
+
+| 名称 | 内容 |
+| --- | --- |
+| `DEPLOY_HOST` | `43.162.107.129` |
+| `DEPLOY_SSH_USER` | `policydeploy` |
+| `DEPLOY_SSH_PRIVATE_KEY` | Windows 文件 `~/.ssh/policy_review_deploy` 的完整内容 |
+| `DEPLOY_HOST_KEY` | 经过核对的服务器 SSH host key 行 |
+
+获取 host key 前先在服务器执行 `ssh-keygen -lf /etc/ssh/ssh_host_ed25519_key.pub` 记下指纹，再在 Windows 执行：
+
+```powershell
+ssh-keyscan -t ed25519 43.162.107.129
+```
+
+核对指纹一致后，才把 `ssh-keyscan` 输出的整行填入 `DEPLOY_HOST_KEY`。
+
+## 11. 发布 v0.6.0 镜像
+
+先确保 GitHub CI 全部绿色，然后在 Windows 项目目录执行：
+
+```powershell
+git switch main
+git pull --ff-only
+git tag -a v0.6.0 -m "policy-review v0.6.0"
+git push origin v0.6.0
+```
+
+GitHub 的 `Actions` → `Release images` 会测试并发布两个私人 GHCR 镜像，同时生成包含提交 SHA、镜像摘要和 SBOM 的 Release。
+
+不要使用 `latest`，也不要自己改 Release 里的镜像摘要。
+
+## 12. 手动批准并部署
+
+GitHub → `Actions` → `Deploy production` → `Run workflow`：
+
+1. 输入 `v0.6.0`；
+2. 点击绿色 `Run workflow`；
+3. 等待所有步骤变绿。
+
+部署脚本会自动执行：磁盘检查 → 加密备份 → 数据库迁移 → 按 sha256 拉取镜像 → 启动 → 健康检查。失败时会回到上一组镜像；数据库迁移只做向后兼容添加，旧容器仍可运行。
+
+## 13. 部署后验收
+
+服务器执行：
+
+```bash
+cd /opt/policy-review
+sudo docker compose --env-file .env.production ps
+curl -fsS https://review.selfeve.com/api/health/live
+curl -fsS https://review.selfeve.com/api/health/ready
+sudo docker compose --env-file .env.production logs --tail=100 api worker
+```
+
+应看到：
+
+- API、Worker、Web、PostgreSQL、Caddy 均为运行或健康状态；
+- `/live` 返回 `{"status":"ok"}`；
+- `/ready` 返回 `status=ok`，数据库、迁移、临时盘和 Worker 均为 `ok`；
+- 日志中没有循环报错。
+
+再用手机访问 <https://review.selfeve.com>，完成：登录 → 同意三项声明 → 上传测试 PDF → 输入 PDF 密码 → 人工校对 → 导出。
+
+## 14. 开启 Hermes 客户归档（可选）
+
+基础系统验收通过后才开启。编辑 `.env.production`：
+
+```text
+APP_INTEGRATION_ENABLED=true
+HERMES_BASE_URL=http://host.docker.internal:8788
+HERMES_CRM_SERVICE_TOKEN=单独执行 openssl rand -hex 32 得到的值
+HERMES_CUSTOMERS_HOST_DIR=/home/ubuntu/hermes-workspaces/customers
+HERMES_BRIDGE_UID=1000
+HERMES_BRIDGE_GID=1001
+```
+
+同一个 `HERMES_CRM_SERVICE_TOKEN` 还要配置给私有 Bridge。它不能复用 Hermes 模型网关的 Token。姓名只用于列出候选客户，重名时必须人工核对；未确认前不会写入。
+
+详细说明见 [Hermes 集成说明](HERMES_INTEGRATION_ZH.md)。
+
+## 15. 常用维护命令
+
+```bash
+cd /opt/policy-review
+sudo docker compose --env-file .env.production ps
 sudo docker compose --env-file .env.production logs --tail=200 api
+sudo docker compose --env-file .env.production logs --tail=200 worker
+sudo /usr/local/sbin/policy-review-backup --reason manual
+sudo /usr/local/sbin/policy-review-restore-check
 ```
 
-重启程序：
+查看当前部署的不可变镜像：
 
 ```bash
-sudo docker compose --env-file .env.production restart
+sudo cat /opt/policy-review/.release-current
 ```
 
-停止程序但保留全部数据：
+## 16. 出错时怎么做
 
-```bash
-sudo docker compose --env-file .env.production stop
-```
-
-重新启动：
-
-```bash
-sudo docker compose --env-file .env.production start
-```
-
-## 十三、备份数据库
-
-备份只包含结构化客户和保单数据，不包含原 PDF。每次升级前必须备份。服务器上的备份也可能包含客户资料，因此最多保留 7 天；下载到个人电脑或其他位置的副本不受系统自动清理，保密和删除责任由操作人承担。
-
-服务器磁盘和备份保存位置必须启用加密。执行：
+### 网页能打开，但 ready 返回 503
 
 ```bash
 cd /opt/policy-review
-mkdir -p ~/policy-review-backups
-BACKUP=~/policy-review-backups/policy-review-$(date +%Y%m%d-%H%M%S).dump
-sudo docker compose --env-file .env.production exec -T postgres pg_dump -U policy_review -Fc policy_review > "$BACKUP"
-ls -lh "$BACKUP"
-sha256sum "$BACKUP"
+sudo docker compose --env-file .env.production logs --tail=200 migrate api worker
 ```
 
-确认文件大小不是 0。然后通过 `scp` 把备份下载到启用了 BitLocker 或其他磁盘加密的电脑，并再复制一份到受控的加密备份位置。不要把数据库备份放在普通网盘共享目录。
+不要反复重启。把不含密码和 Token 的错误部分保存下来再排查。
 
-查看备份文件名：
+### 443 端口被占用
 
 ```bash
-ls -lh ~/policy-review-backups
+sudo ss -lntp | grep ':443 '
 ```
 
-首次部署时再执行下面这段，为服务器备份增加每天自动清理规则：
+不要随意停止未知程序。确认占用者后再决定是否与系统 Caddy合并入口。
+
+### 新版本自动回滚
+
+先看 GitHub `Deploy production` 日志，再看：
 
 ```bash
-(crontab -l 2>/dev/null; echo "20 3 * * * find \"\$HOME/policy-review-backups\" -type f -name 'policy-review-*.dump' -mtime +6 -delete") | sort -u | crontab -
-crontab -l
+sudo cat /opt/policy-review/.release-current
+sudo docker compose --env-file /opt/policy-review/.env.production ps
 ```
 
-如果云服务商启用了整机快照或云硬盘备份，也必须把快照保留期设置为不超过 7 天。
+上一版本仍健康时不要手工覆盖数据库。部署前的 restic 快照已保留。
 
-## 十四、恢复数据库
+### 需要人工恢复数据库
 
-恢复会覆盖当前数据库。没有把握时先停止操作并寻求协助。
+先停止写入并创建当前状态备份。只把 restic 快照恢复到隔离目录，核对 `SHA256SUMS` 和 `pg_restore --list` 后，再制定正式恢复窗口。不要直接把月度验证目录覆盖到 `/opt` 或客户目录。
 
-1. 先把备份文件上传到服务器；
-2. 确认文件校验值和来源正确；
-3. 执行以下命令，把 `/备份文件实际路径.dump` 换成真实路径：
+每个 v0.6.0 备份都带有 `deletion-tombstones.json`。正式恢复旧数据库后，必须从 R2 的“最新快照”取出这份墓碑文件，并在重新开放网页前执行：
 
 ```bash
 cd /opt/policy-review
-sudo docker compose --env-file .env.production stop api worker
-sudo docker compose --env-file .env.production exec -T postgres pg_restore -U policy_review -d policy_review --clean --if-exists < /备份文件实际路径.dump
-sudo docker compose --env-file .env.production run --rm migrate
-sudo docker compose --env-file .env.production up -d
-sudo docker compose --env-file .env.production ps -a
+cat /安全隔离目录/deletion-tombstones.json | \
+  sudo docker compose --env-file .env.production run --rm -T api \
+  python -m app.tombstone_ledger replay
 ```
 
-恢复后重新登录，抽查客户数量、保单数量和最近一份报告。
+看到 `deletedCustomers` 和 `tombstones` 统计后才能重新启动服务。这个步骤会再次删除旧备份中已经被客户主动删除的资料，防止“恢复备份”把它们复活。正式数据库恢复属于破坏性操作，必须另开维护窗口，不要仅凭一条聊天命令直接执行。
 
-## 十五、以后收到新版部署包时如何升级
+## 17. 完成检查表
 
-不要直接覆盖运行中的系统。按下面顺序操作：
-
-1. 按“第十三章”完成数据库备份并下载到安全位置；
-2. 把新版 ZIP 和新版 `SHA256SUMS.txt` 上传到服务器 `/tmp`；
-3. 在 `/tmp` 执行 `sha256sum -c SHA256SUMS.txt`，必须显示 `OK`；
-4. 停止会读写业务数据的服务；
-5. 解压新版、重新构建、执行迁移并启动。
-
-示例命令如下，ZIP 文件名要换成实际新版文件名：
-
-```bash
-cd /opt/policy-review
-sudo docker compose --env-file .env.production stop api worker web caddy
-
-sudo unzip -o /tmp/新版部署包.zip -d /opt/policy-review
-sudo chown -R "$(id -u):$(id -g)" /opt/policy-review
-chmod 600 /opt/policy-review/.env.production
-
-cd /opt/policy-review
-sudo docker compose --env-file .env.production build
-sudo docker compose --env-file .env.production run --rm migrate
-sudo docker compose --env-file .env.production up -d
-sudo docker compose --env-file .env.production ps -a
-```
-
-升级包不会包含你的 `.env.production`，因此正常情况下不会覆盖密码配置。若迁移失败，保留现场和日志，不要删除数据卷，也不要手工执行 `alembic stamp`。
-
-## 十六、常见问题排查
-
-### 问题 1：`ssh` 连接超时
-
-检查：
-
-- IP 是否正确；
-- 云服务器是否正在运行；
-- 安全组是否开放 TCP 22；
-- SSH 来源限制是否包含你当前的公网 IP。
-
-### 问题 2：域名打不开或 HTTPS 证书失败
-
-执行：
-
-```bash
-nslookup review.selfeve.com
-sudo docker compose --env-file /opt/policy-review/.env.production -f /opt/policy-review/docker-compose.yml logs --tail=200 caddy
-sudo ss -lntp | grep -E ':(80|443|18080|16926)\s'
-```
-
-重点检查：
-
-- DNS 的 A 记录是否指向服务器公网 IP；
-- 443 是否在云安全组开放；
-- 是否存在错误的 AAAA 记录；
-- Docker Caddy 是否占用公网 443，系统 Caddy 是否仍正常占用 80/16926；
-- `.env.production` 中 `APP_DOMAIN` 是否写成了纯域名。
-
-### 问题 3：`migrate` 显示 `Exited (1)`
-
-执行：
-
-```bash
-cd /opt/policy-review
-sudo docker compose --env-file .env.production logs --tail=200 migrate postgres
-```
-
-不要删除 `postgres-data`，不要运行 `down -v`。把完整错误信息保存下来再处理。
-
-### 问题 4：API 或 Worker 不断重启
-
-执行：
-
-```bash
-cd /opt/policy-review
-sudo docker compose --env-file .env.production logs --tail=200 api worker
-```
-
-常见原因是生产密码仍为模板值、会话密钥太短、域名配置不一致，或数据库迁移没有成功。
-
-### 问题 5：忘记管理员密码
-
-不要直接改数据库。先停止 API，在 `.env.production` 中设置新的强密码，然后启动 API：
-
-```bash
-cd /opt/policy-review
-sudo docker compose --env-file .env.production stop api
-nano .env.production
-chmod 600 .env.production
-sudo docker compose --env-file .env.production up -d api
-```
-
-不要随意修改 `POSTGRES_PASSWORD`。数据库已经初始化后，只修改配置文件中的数据库密码会导致 API 无法连接数据库。
-
-## 十七、绝对不要执行的命令
-
-除非已经有经过验证的备份，并且明确知道后果，否则不要执行：
-
-```text
-docker compose down -v
-docker volume rm ...
-rm -rf /var/lib/docker
-alembic stamp ...
-```
-
-这些操作可能删除数据库、破坏升级记录或让系统无法恢复。
-
-## 十八、部署完成检查表
-
-全部打勾才算部署完成：
-
-- [ ] 域名 A 记录指向正确服务器 IP；
-- [ ] 云安全组保持必要的 22、80、443；没有开放 18080、数据库或 Redis；
-- [ ] `/etc/caddy/Caddyfile` 未被修改，Hermes 的系统 Caddy 仍在运行；
-- [ ] 启动前 443 和 18080 均为空闲，启动后 Docker Caddy 占用 443；
-- [ ] 服务器磁盘启用了静态加密；
-- [ ] `sha256sum -c SHA256SUMS.txt` 显示 `OK`；
-- [ ] `.env.production` 权限是 600；
-- [ ] AI 和 Hermes 集成保持关闭；
-- [ ] `migrate` 状态是 `Exited (0)`；
-- [ ] 其他 6 个服务是 `Up` 或 `running`；
-- [ ] `/api/health` 返回 `status: ok`；
-- [ ] 浏览器使用 HTTPS，能够正常登录；
-- [ ] 测试 PDF 可以解析和导出；
-- [ ] 已完成首次数据库备份并保存到加密位置。
-
-## 官方参考
-
-- [Docker Engine 在 Ubuntu 上的官方安装说明](https://docs.docker.com/engine/install/ubuntu/)
-- [Docker Compose 插件官方安装说明](https://docs.docker.com/compose/install/linux/)
-- [Caddy 自动 HTTPS 的官方说明](https://caddyserver.com/docs/automatic-https)
+- [ ] `review.selfeve.com` 指向 `43.162.107.129`
+- [ ] 80 仍由 Hermes Caddy 使用，保单系统没有抢占
+- [ ] `.env.production` 权限为 `600`
+- [ ] AI 默认关闭
+- [ ] 后端与前端 CI 全绿
+- [ ] Gitleaks 和 Trivy 扫描通过
+- [ ] GHCR 使用 sha256 摘要部署
+- [ ] 本机与 R2 加密备份成功
+- [ ] 隔离恢复验证成功
+- [ ] `/api/health/live` 和 `/api/health/ready` 正常
+- [ ] 手机、iPad、桌面都完成一次测试报告导出
