@@ -2,7 +2,12 @@ from dataclasses import replace
 
 import app.main as main_module
 import pytest
-from app.config import SECRET_FILE_LIMIT_BYTES, get_settings, read_env_or_file
+from app.config import (
+    SECRET_FILE_LIMIT_BYTES,
+    get_settings,
+    prepare_runtime_directories,
+    read_env_or_file,
+)
 
 
 def test_production_rejects_development_credentials() -> None:
@@ -139,3 +144,28 @@ def test_integration_requires_dedicated_crm_token() -> None:
 
     with pytest.raises(RuntimeError, match="HERMES_CRM_SERVICE_TOKEN"):
         unsafe.validate_for_startup(component="worker")
+
+
+def test_reading_settings_does_not_create_runtime_directories(
+    monkeypatch, tmp_path
+) -> None:
+    temp_dir = tmp_path / "missing-temp" / "uploads"
+    output_dir = tmp_path / "missing-output"
+    database_path = tmp_path / "missing-data" / "review.db"
+    monkeypatch.setenv("APP_TEMP_DIR", str(temp_dir))
+    monkeypatch.setenv("APP_OUTPUT_DIR", str(output_dir))
+    monkeypatch.setenv("APP_DATABASE_URL", f"sqlite:///{database_path.as_posix()}")
+    get_settings.cache_clear()
+
+    settings = get_settings()
+
+    assert not temp_dir.exists()
+    assert not output_dir.exists()
+    assert not database_path.parent.exists()
+
+    prepare_runtime_directories(settings)
+
+    assert temp_dir.is_dir()
+    assert output_dir.is_dir()
+    assert database_path.parent.is_dir()
+    get_settings.cache_clear()

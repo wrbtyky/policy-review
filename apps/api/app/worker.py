@@ -8,7 +8,7 @@ post-processing tasks that contain no PDF password.
 import logging
 import time
 
-from .config import get_settings
+from .config import get_settings, prepare_runtime_directories
 from .db import SessionLocal, create_schema
 from .deletions import cleanup_expired_tombstones, process_pending_deletions
 from .health import record_worker_heartbeat
@@ -21,6 +21,7 @@ def main() -> None:
     logging.basicConfig(level=logging.INFO)
     settings = get_settings()
     settings.validate_for_startup(component="worker")
+    prepare_runtime_directories(settings)
     if settings.env != "production":
         create_schema()
     while True:

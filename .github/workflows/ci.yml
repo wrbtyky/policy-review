@@ -7,6 +7,7 @@ on:
 
 permissions:
   contents: read
+  pull-requests: read
 
 concurrency:
   group: ci-${{ github.ref }}
@@ -26,7 +27,7 @@ jobs:
       - name: Install CJK font for report rendering tests
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends fonts-noto-cjk
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-wqy-zenhei
       - run: uv run ruff check apps tests migrations scripts
       - run: uv run pytest
       - run: uv run python scripts/scan_tracked_secrets.py

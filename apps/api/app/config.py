@@ -229,8 +229,21 @@ def get_settings() -> Settings:
         hermes_service_token=read_env_or_file("HERMES_SERVICE_TOKEN") or None,
         hermes_crm_service_token=read_env_or_file("HERMES_CRM_SERVICE_TOKEN") or None,
     )
-    settings.temp_dir.mkdir(parents=True, exist_ok=True)
-    settings.output_dir.mkdir(parents=True, exist_ok=True)
-    if settings.database_url.startswith("sqlite"):
-        Path("./data").mkdir(parents=True, exist_ok=True)
     return settings
+
+
+def prepare_runtime_directories(settings: Settings) -> None:
+    """Create writable runtime paths only in components that actually use them.
+
+    Reading configuration must stay side-effect free so the migration container
+    can run with a read-only root filesystem and database-only credentials.
+    """
+
+    settings.temp_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    settings.output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if settings.database_url.startswith("sqlite:///"):
+        database_path = settings.database_url.removeprefix("sqlite:///")
+        if database_path and database_path != ":memory:":
+            Path(database_path).expanduser().resolve().parent.mkdir(
+                mode=0o700, parents=True, exist_ok=True
+            )

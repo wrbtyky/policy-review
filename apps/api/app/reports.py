@@ -18,7 +18,7 @@ from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
-from reportlab.pdfbase.ttfonts import TTFont
+from reportlab.pdfbase.ttfonts import TTFError, TTFont
 from reportlab.platypus import (
     Image as ReportLabImage,
 )
@@ -56,6 +56,7 @@ def _font_candidates() -> list[Path]:
         Path(r"C:\Windows\Fonts\simhei.ttf"),
         Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
         Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
+        Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
     ]
 
 
@@ -69,7 +70,16 @@ def _font_path() -> Path:
 def _register_pdf_font() -> str:
     name = "PolicyReviewCJK"
     if name not in pdfmetrics.getRegisteredFontNames():
-        pdfmetrics.registerFont(TTFont(name, str(_font_path()), subfontIndex=0))
+        for candidate in _font_candidates():
+            if not candidate.exists():
+                continue
+            try:
+                pdfmetrics.registerFont(TTFont(name, str(candidate), subfontIndex=0))
+                break
+            except TTFError:
+                continue
+        else:
+            raise RuntimeError("缺少 ReportLab 兼容的中文 TrueType 字体")
     return name
 
 

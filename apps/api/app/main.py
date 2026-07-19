@@ -39,7 +39,7 @@ from .ai_service import (
     update_session_answer,
 )
 from .auth import COOKIE_NAME, AuthActor, login, logout, require_auth
-from .config import Settings, get_settings
+from .config import Settings, get_settings, prepare_runtime_directories
 from .crm_payload import crm_review_payload
 from .db import SessionLocal, create_schema, get_db
 from .health import liveness_status, readiness_status
@@ -104,6 +104,7 @@ except PackageNotFoundError:  # pragma: no cover - only for an unpackaged source
 async def lifespan(_: FastAPI):
     config = get_settings()
     config.validate_for_startup()
+    prepare_runtime_directories(config)
     if config.env != "production":
         create_schema()
     app.state.upload_slots = asyncio.Semaphore(config.max_upload_concurrency)
