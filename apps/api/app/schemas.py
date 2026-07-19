@@ -204,9 +204,43 @@ class ExportRequest(BaseModel):
 
 
 class LoginRequest(BaseModel):
-    username: str
-    password: str
+    username: str = Field(min_length=3, max_length=40)
+    password: str = Field(min_length=1, max_length=256)
     totp: str | None = None
+
+
+class RegistrationRequest(BaseModel):
+    invitation_code: str = Field(min_length=32, max_length=256)
+    username: str = Field(
+        min_length=3,
+        max_length=40,
+        pattern=r"^[A-Za-z0-9_.-]+$",
+    )
+    display_name: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=12, max_length=128)
+
+
+class InvitationCreate(BaseModel):
+    label: str | None = Field(default=None, max_length=120)
+    expires_in_days: int = Field(default=7, ge=1, le=30)
+
+
+class AccountUpdate(BaseModel):
+    is_active: bool
+
+
+class HermesConnectorAssignment(BaseModel):
+    connector_key: str | None = Field(default=None, max_length=80)
+
+
+class PasswordChange(BaseModel):
+    current_password: str = Field(min_length=1, max_length=256)
+    new_password: str = Field(min_length=12, max_length=128)
+
+
+class PasswordReset(BaseModel):
+    reset_code: str = Field(min_length=32, max_length=256)
+    new_password: str = Field(min_length=12, max_length=128)
 
 
 class AgentProfileUpdate(BaseModel):

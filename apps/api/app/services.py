@@ -12,14 +12,27 @@ from sqlalchemy import update
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
-from .models import AuditEvent, Customer, DeletionJob, Review, ReviewJob, SyncAttempt
+from .models import (
+    LEGACY_ADMIN_ID,
+    AuditEvent,
+    Customer,
+    DeletionJob,
+    Review,
+    ReviewJob,
+    SyncAttempt,
+)
 from .parser import PDFPasswordError, merge_reports, parse_pdf
 from .report_view import build_report_view
 
 LOGGER = logging.getLogger("policy-review-services")
 
 
-def create_review_job(db: Session, uploads: list[UploadFile], settings: Settings) -> ReviewJob:
+def create_review_job(
+    db: Session,
+    uploads: list[UploadFile],
+    settings: Settings,
+    account_id: str = LEGACY_ADMIN_ID,
+) -> ReviewJob:
     if not uploads:
         raise ValueError("请至少上传一份 PDF 文件")
     if len(uploads) > settings.max_upload_files:
@@ -51,6 +64,7 @@ def create_review_job(db: Session, uploads: list[UploadFile], settings: Settings
             files.append({"id": file_id, "name": Path(upload.filename).name, "size": size})
         job = ReviewJob(
             id=job_id,
+            account_id=account_id,
             temp_dir=str(job_dir),
             files_json=files,
             expires_at=datetime.now(UTC) + timedelta(minutes=settings.job_ttl_minutes),
@@ -97,7 +111,10 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
             job.expires_at = datetime.now(UTC) + timedelta(minutes=settings.job_ttl_minutes)
             db.commit()
         result = merge_reports(reports)
-        customer = Customer(name=result.summary.get("customer_name") or "待确认客户")
+        customer = Customer(
+            account_id=job.account_id,
+            name=result.summary.get("customer_name") or "待确认客户",
+        )
         db.add(customer)
         db.flush()
         review = Review(
@@ -114,6 +131,7 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
         db.flush()
         db.add(
             AuditEvent(
+                account_id=job.account_id,
                 event_type="review.parsed",
                 entity_id=review.id,
                 payload_json={
@@ -203,6 +221,25 @@ def _remove_job_directory(job: ReviewJob, settings: Settings) -> bool:
         LOGGER.warning("review job files could not be deleted: job_id=%s", job.id)
         return False
     return True
+
+
+def expire_account_review_jobs(
+    db: Session, account_id: str, settings: Settings
+) -> dict[str, int]:
+    """Remove an account's pending uploads without ever following an unsafe path."""
+    removed = 0
+    pending = 0
+    now = datetime.now(UTC)
+    for job in db.query(ReviewJob).filter_by(account_id=account_id).all():
+        if _remove_job_directory(job, settings):
+            db.delete(job)
+            removed += 1
+        else:
+            # The API sweeper owns the tmpfs and will retry this row immediately.
+            job.expires_at = now
+            pending += 1
+    db.flush()
+    return {"removed": removed, "pending": pending}
 
 
 def sweep_temp_storage(
@@ -306,6 +343,7 @@ def cleanup_expired_customer_data(db: Session, settings: Settings) -> dict[str, 
             if review.external_review_id
         )
         job = DeletionJob(
+            account_id=customer.account_id,
             customer_id=customer.id,
             requested_by="retention-worker",
             status="pending",
@@ -315,6 +353,7 @@ def cleanup_expired_customer_data(db: Session, settings: Settings) -> dict[str, 
         db.flush()
         db.add(
             AuditEvent(
+                account_id=customer.account_id,
                 event_type="review.customer.deletion.requested",
                 actor="retention-worker",
                 entity_id=customer.id,

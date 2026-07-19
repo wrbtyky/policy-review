@@ -10,7 +10,11 @@ import time
 
 from .config import get_settings, prepare_runtime_directories
 from .db import SessionLocal, create_schema
-from .deletions import cleanup_expired_tombstones, process_pending_deletions
+from .deletions import (
+    cleanup_expired_tombstones,
+    finalize_deleted_accounts,
+    process_pending_deletions,
+)
 from .health import record_worker_heartbeat
 from .services import cleanup_expired_customer_data
 
@@ -34,6 +38,9 @@ def main() -> None:
             deletions = process_pending_deletions(db, settings)
             if deletions:
                 LOGGER.info("pending customer deletions processed: %s", deletions)
+            deleted_accounts = finalize_deleted_accounts(db)
+            if deleted_accounts:
+                LOGGER.info("deleted accounts scrubbed: %s", deleted_accounts)
             tombstones = cleanup_expired_tombstones(db)
             if tombstones:
                 LOGGER.info("expired deletion tombstones cleaned: %s", tombstones)

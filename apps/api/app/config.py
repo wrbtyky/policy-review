@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass
 from functools import lru_cache
@@ -87,6 +88,7 @@ class Settings:
     hermes_model_timeout_seconds: int
     hermes_service_token: str | None
     hermes_crm_service_token: str | None
+    hermes_account_connectors: dict[str, dict[str, str]]
 
     @property
     def ai_enabled(self) -> bool:
@@ -174,6 +176,30 @@ class Settings:
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    connector_raw = read_env_or_file("HERMES_ACCOUNT_CONNECTORS_JSON", "{}") or "{}"
+    try:
+        parsed_connectors = json.loads(connector_raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("HERMES_ACCOUNT_CONNECTORS_JSON must be valid JSON") from exc
+    if not isinstance(parsed_connectors, dict):
+        raise RuntimeError("HERMES_ACCOUNT_CONNECTORS_JSON must be a JSON object")
+    hermes_account_connectors: dict[str, dict[str, str]] = {}
+    for key, value in parsed_connectors.items():
+        if (
+            not isinstance(key, str)
+            or not key
+            or not isinstance(value, dict)
+            or not isinstance(value.get("base_url"), str)
+            or not isinstance(value.get("service_token"), str)
+            or len(value["service_token"]) < 32
+        ):
+            raise RuntimeError(
+                "Each Hermes account connector needs base_url and a 32+ character service_token"
+            )
+        hermes_account_connectors[key] = {
+            "base_url": value["base_url"],
+            "service_token": value["service_token"],
+        }
     settings = Settings(
         env=os.getenv("APP_ENV", "development"),
         database_url=read_env_or_file(
@@ -228,6 +254,7 @@ def get_settings() -> Settings:
         hermes_model_timeout_seconds=int(os.getenv("HERMES_MODEL_TIMEOUT_SECONDS", "120")),
         hermes_service_token=read_env_or_file("HERMES_SERVICE_TOKEN") or None,
         hermes_crm_service_token=read_env_or_file("HERMES_CRM_SERVICE_TOKEN") or None,
+        hermes_account_connectors=hermes_account_connectors,
     )
     return settings
 

@@ -4,8 +4,9 @@ import {api, ApiError, apiResponse, setUnauthorizedHandler} from "./api";
 import PolicyEditor from "./components/PolicyEditor";
 import {pollDeletionJob, pollReviewJob} from "./polling";
 import type {
-  AgentProfile, AIAnalysis, AIClaim, AIStatus, CandidateMatch, DeletionJob,
-  HermesLinkStatus, PolicyRecord, Review, ReviewView,
+  AccountInvitation, AdminAccount, AgentProfile, AIAnalysis, AIClaim, AIStatus,
+  AuthAccount, AuthStatus, CandidateMatch, DeletionJob, HermesLinkStatus,
+  PolicyRecord, Review, ReviewView,
 } from "./types";
 
 type ExportFormat = "pdf" | "png" | "html";
@@ -15,7 +16,7 @@ const CONSENT_ITEMS = [
   {
     key: "privacy",
     title: "数据安全与七天自动删除",
-    text: "原始 PDF、解密副本、PDF 密码和页面预览仅用于本次处理，完成、失败或超时后自动删除。系统管理的检视资料最长保留 7 天，到期自动级联删除。只有操作人主动确认客户对应关系并点击写入时，已审核保单资料才会复制到 Hermes 客户文件夹及 Nowledge Mem，作为客户档案持续保存，直至操作人撤回或删除；这部分不属于七天临时资料。系统不会向未经授权的第三方提供资料，操作人应对下载、转发、备份及 Hermes 客户档案的保密性负责。",
+    text: "原始 PDF、解密副本、PDF 密码和页面预览仅用于本次处理，完成、失败或超时后自动删除。系统管理的检视资料最长保留 7 天，到期自动级联删除。只有管理员账号主动确认客户对应关系并点击写入时，已审核保单资料才会复制到管理员自己的 Hermes 客户文件夹及 Nowledge Mem；普通测试账号没有该入口和接口权限。系统不会向未经授权的第三方提供资料，操作人应对下载、转发和备份的保密性负责。",
   },
   {
     key: "reference",
@@ -46,6 +47,12 @@ const syncField = (sync: HermesLinkStatus["sync"], camel: "fileStatus" | "memory
 };
 
 export default function App() {
+  const [authLink] = useState(() => {
+    const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
+    const result = {invite: params.get("invite") || "", reset: params.get("reset") || ""};
+    if (result.invite || result.reset) window.history.replaceState(null, "", `${window.location.pathname}${window.location.search}`);
+    return result;
+  });
   const [reviews, setReviews] = useState<Review[]>([]);
   const [active, setActive] = useState<Review | null>(null);
   const [files, setFiles] = useState<File[]>([]);
@@ -63,7 +70,17 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
   const [authenticated, setAuthenticated] = useState(false);
   const [authDisabled, setAuthDisabled] = useState(true);
+  const [account, setAccount] = useState<AuthAccount | null>(null);
   const [loginForm, setLoginForm] = useState({username: "", password: "", totp: ""});
+  const [registerForm, setRegisterForm] = useState({username: "", displayName: "", password: ""});
+  const [resetPassword, setResetPassword] = useState("");
+  const [passwordForm, setPasswordForm] = useState({current: "", next: ""});
+  const [showAccountSettings, setShowAccountSettings] = useState(false);
+  const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
+  const [adminInvitations, setAdminInvitations] = useState<AccountInvitation[]>([]);
+  const [connectorOptions, setConnectorOptions] = useState<Array<{key: string; kind: string}>>([]);
+  const [inviteLabel, setInviteLabel] = useState("");
+  const [shareLink, setShareLink] = useState("");
   const [consentAccepted, setConsentAccepted] = useState(
     () => window.sessionStorage.getItem("policy-review-consent") === CONSENT_VERSION,
   );
@@ -83,12 +100,15 @@ export default function App() {
   const deletionController = useRef<AbortController | null>(null);
   const activeReviewId = useRef<string | null>(null);
   activeReviewId.current = active?.id || null;
+  const isAdmin = authDisabled || account?.role === "admin";
+  const canUseHermes = Boolean(account?.hermesConnected);
 
   function resetAuthenticatedState() {
     pollController.current?.abort();
     deletionController.current?.abort();
     setPasswords({}); setExportPassword(""); setAiCurrentPassword(""); setAiKey("");
     setAuthenticated(false); setReviews([]); setActive(null); setBusy(false); setExporting(null);
+    setAccount(null); setAdminAccounts([]); setAdminInvitations([]); setShareLink("");
   }
 
   function cancelProcessing() {
@@ -108,8 +128,9 @@ export default function App() {
     setUnauthorizedHandler(resetAuthenticatedState);
     void (async () => {
       try {
-        const status = await api<{authDisabled: boolean; authenticated?: boolean}>("/api/v1/auth/status");
+        const status = await api<AuthStatus>("/api/v1/auth/status");
         setAuthDisabled(status.authDisabled);
+        setAccount(status.account || (status.authDisabled ? {id: "local", username: "admin", displayName: "管理员", role: "admin", hermesConnected: false} : null));
         let signedIn = status.authenticated ?? status.authDisabled;
         // v0.5.x 兼容：旧接口没有 authenticated，使用受保护端点验证 Cookie。
         if (status.authenticated === undefined && !status.authDisabled) {
@@ -134,10 +155,14 @@ export default function App() {
   useEffect(() => {
     setAiAnalysis(null); setHermesCandidates([]); setHermesStatus(null); setHermesLoadError(null);
     if (!active?.id) { setHermesLoading(false); return; }
-    setHermesLoading(true);
-    void loadAI(active.id);
-    void loadHermesStatus(active.id);
-  }, [active?.id]);
+    if (isAdmin) void loadAI(active.id);
+    if (canUseHermes) {
+      setHermesLoading(true);
+      void loadHermesStatus(active.id);
+    } else {
+      setHermesLoading(false);
+    }
+  }, [active?.id, isAdmin, canUseHermes]);
 
   async function loadAI(reviewId: string) {
     try {
@@ -505,16 +530,124 @@ export default function App() {
   async function signIn(event: FormEvent) {
     event.preventDefault();
     try {
-      await api("/api/v1/auth/login", {
+      const result = await api<{ok: boolean; account: AuthAccount}>("/api/v1/auth/login", {
         method: "POST", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({...loginForm, totp: loginForm.totp || null}),
       });
-      setAuthenticated(true); setLoginForm({...loginForm, password: "", totp: ""}); setMessage("登录成功");
+      setAccount(result.account); setAuthenticated(true); setLoginForm({...loginForm, password: "", totp: ""}); setMessage("登录成功");
       if (consentAccepted) {
         await refresh();
         void api<AgentProfile>("/api/v1/agent-profile").then(setAgent).catch(() => undefined);
       }
     } catch (error) { setMessage((error as Error).message); }
+  }
+
+  async function registerAccount(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const result = await api<{ok: boolean; account: AuthAccount}>("/api/v1/auth/register", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          invitation_code: authLink.invite,
+          username: registerForm.username,
+          display_name: registerForm.displayName,
+          password: registerForm.password,
+        }),
+      });
+      setAccount(result.account); setAuthenticated(true); setRegisterForm({...registerForm, password: ""});
+      setMessage("测试账号已创建；你的客户资料与其他账号完全隔离");
+    } catch (error) { setMessage((error as Error).message); }
+  }
+
+  async function resetAccountPassword(event: FormEvent) {
+    event.preventDefault();
+    try {
+      await api("/api/v1/auth/reset-password", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({reset_code: authLink.reset, new_password: resetPassword}),
+      });
+      const status = await api<AuthStatus>("/api/v1/auth/status");
+      setAccount(status.account); setAuthenticated(true); setResetPassword("");
+      setMessage("密码已重置，其他设备上的旧登录已失效");
+    } catch (error) { setMessage((error as Error).message); }
+  }
+
+  async function changePassword(event: FormEvent) {
+    event.preventDefault();
+    try {
+      await api("/api/v1/auth/change-password", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({current_password: passwordForm.current, new_password: passwordForm.next}),
+      });
+      setPasswordForm({current: "", next: ""}); setMessage("密码已修改，其他设备上的旧登录已失效");
+    } catch (error) { setMessage((error as Error).message); }
+  }
+
+  async function deleteOwnAccount() {
+    if (!window.confirm("确认删除测试账号及其全部客户检视？账号会立即停用，资料进入后台清除流程，无法恢复。")) return;
+    try {
+      await api("/api/v1/account", {method: "DELETE"});
+      window.sessionStorage.removeItem("policy-review-consent");
+      setConsentAccepted(false); setConsents({}); resetAuthenticatedState();
+      setMessage("账号已停用，客户资料正在安全清除");
+    } catch (error) { setMessage((error as Error).message); }
+  }
+
+  async function loadAdminSettings() {
+    if (!isAdmin) return;
+    try {
+      const [accounts, invitations, connectors] = await Promise.all([
+        api<AdminAccount[]>("/api/v1/admin/accounts"),
+        api<AccountInvitation[]>("/api/v1/admin/invitations"),
+        api<Array<{key: string; kind: string}>>("/api/v1/admin/hermes-connectors"),
+      ]);
+      setAdminAccounts(accounts); setAdminInvitations(invitations); setConnectorOptions(connectors);
+    } catch (error) { setMessage((error as Error).message); }
+  }
+
+  async function createInvitation(event: FormEvent) {
+    event.preventDefault();
+    try {
+      const created = await api<{registrationUrl: string}>("/api/v1/admin/invitations", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({label: inviteLabel || null, expires_in_days: 7}),
+      });
+      setShareLink(`${window.location.origin}${created.registrationUrl}`); setInviteLabel("");
+      await loadAdminSettings();
+    } catch (error) { setMessage((error as Error).message); }
+  }
+
+  async function toggleTester(item: AdminAccount) {
+    await api(`/api/v1/admin/accounts/${item.id}`, {
+      method: "PATCH", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({is_active: !item.isActive}),
+    });
+    await loadAdminSettings();
+  }
+
+  async function makeResetLink(item: AdminAccount) {
+    const created = await api<{resetUrl: string}>(`/api/v1/admin/accounts/${item.id}/password-reset`, {method: "POST"});
+    setShareLink(`${window.location.origin}${created.resetUrl}`);
+  }
+
+  async function assignConnector(item: AdminAccount, connectorKey: string) {
+    await api(`/api/v1/admin/accounts/${item.id}/hermes-connector`, {
+      method: "PUT", headers: {"Content-Type": "application/json"},
+      body: JSON.stringify({connector_key: connectorKey || null}),
+    });
+    await loadAdminSettings();
+  }
+
+  async function deleteTester(item: AdminAccount) {
+    if (!window.confirm(`确认删除测试账号“${item.displayName}”及其全部客户检视？`)) return;
+    await api(`/api/v1/admin/accounts/${item.id}`, {method: "DELETE"});
+    await loadAdminSettings();
+  }
+
+  async function copyShareLink() {
+    if (!shareLink) return;
+    await navigator.clipboard.writeText(shareLink);
+    setMessage("一次性链接已复制；使用后会自动失效");
   }
 
   async function signOut() {
@@ -545,14 +678,21 @@ export default function App() {
   };
 
   if (!authReady) return <main className="auth-screen"><div className="auth-card"><span className="eyebrow">POLICY REVIEW</span><h1>衡见</h1><p>正在检查私有服务…</p></div></main>;
-  if (!authenticated) return <main className="auth-screen"><form className="auth-card" onSubmit={signIn}><span className="eyebrow">PRIVATE POLICY REVIEW</span><h1>登录衡见</h1><p>{message}</p><label>账号<input autoComplete="username" required value={loginForm.username} onChange={(event) => setLoginForm({...loginForm, username: event.target.value})} /></label><label>密码<input type="password" autoComplete="current-password" required value={loginForm.password} onChange={(event) => setLoginForm({...loginForm, password: event.target.value})} /></label><label>动态验证码（如已配置）<input inputMode="numeric" autoComplete="one-time-code" value={loginForm.totp} onChange={(event) => setLoginForm({...loginForm, totp: event.target.value})} /></label><button>安全登录</button></form></main>;
+  if (!authenticated && authLink.invite) return <main className="auth-screen"><form className="auth-card" onSubmit={registerAccount}><span className="eyebrow">ONE-TIME INVITATION</span><h1>创建测试账号</h1><p>{message}</p><label>账号名（英文、数字）<input autoComplete="username" required minLength={3} value={registerForm.username} onChange={(event) => setRegisterForm({...registerForm, username: event.target.value})} /></label><label>显示姓名<input required value={registerForm.displayName} onChange={(event) => setRegisterForm({...registerForm, displayName: event.target.value})} /></label><label>设置密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={registerForm.password} onChange={(event) => setRegisterForm({...registerForm, password: event.target.value})} /></label><button>创建独立账号</button><small>邀请码只能使用一次。账号默认不能访问 AI，也不会连接管理员的 Hermes。</small></form></main>;
+  if (!authenticated && authLink.reset) return <main className="auth-screen"><form className="auth-card" onSubmit={resetAccountPassword}><span className="eyebrow">ONE-TIME RESET</span><h1>重置登录密码</h1><p>{message}</p><label>新密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button>重置并登录</button><small>重置成功后，其他设备上的旧登录会立即失效。</small></form></main>;
+  if (!authenticated) return <main className="auth-screen"><form className="auth-card" onSubmit={signIn}><span className="eyebrow">PRIVATE POLICY REVIEW</span><h1>登录衡见</h1><p>{message}</p><label>账号<input autoComplete="username" required value={loginForm.username} onChange={(event) => setLoginForm({...loginForm, username: event.target.value})} /></label><label>密码<input type="password" autoComplete="current-password" required value={loginForm.password} onChange={(event) => setLoginForm({...loginForm, password: event.target.value})} /></label><label>动态验证码（管理员如已配置）<input inputMode="numeric" autoComplete="one-time-code" value={loginForm.totp} onChange={(event) => setLoginForm({...loginForm, totp: event.target.value})} /></label><button>安全登录</button></form></main>;
   if (!consentAccepted) return <main className="consent-screen"><form className="consent-card" onSubmit={acceptConsent}><div className="consent-heading"><span className="eyebrow">BEFORE YOU START</span><h1>使用前请确认</h1><p>三项声明必须逐项阅读并勾选，确认后才能进入上传页面。本次确认只在当前浏览器会话内有效。</p></div><div className="consent-list">{CONSENT_ITEMS.map((item, index) => <label className={consents[item.key] ? "consent-item checked" : "consent-item"} key={item.key}><input type="checkbox" checked={Boolean(consents[item.key])} onChange={(event) => setConsents({...consents, [item.key]: event.target.checked})} /><span><b>{index + 1}. {item.title}</b><small>{item.text}</small></span></label>)}</div><button disabled={!CONSENT_ITEMS.every((item) => consents[item.key])}>我已阅读并同意以上三项声明</button></form></main>;
 
   return <main>
     <header className="topbar">
       <div><span className="eyebrow">POLICY REVIEW</span><h1>衡见</h1></div>
-      <div className="top-actions"><span className="privacy">私有 · 最长保留 7 天</span><button onClick={() => setShowAgent(!showAgent)}>顾问信息</button>{!authDisabled && <button className="subtle" onClick={signOut}>退出</button>}</div>
+      <div className="top-actions"><span className="privacy">{account?.displayName || account?.username} · 私有 7 天</span><button onClick={() => setShowAgent(!showAgent)}>顾问信息</button>{!authDisabled && <button onClick={() => { const next = !showAccountSettings; setShowAccountSettings(next); if (next && isAdmin) void loadAdminSettings(); }}>账号设置</button>}{!authDisabled && <button className="subtle" onClick={signOut}>退出</button>}</div>
     </header>
+    {showAccountSettings && <section className="account-settings">
+      <div className="workbench-heading"><span>ACCOUNT SECURITY</span><h3>{isAdmin ? "测试账号与独立 Hermes" : "我的账号"}</h3><p>{isAdmin ? "管理员只管理账号状态和连接归属，默认不查看测试者的客户内容。每个账号必须单独绑定 Hermes；未绑定时没有导入入口。" : "你只能访问自己上传的客户资料；账号默认不连接管理员的 Hermes。"}</p></div>
+      {!isAdmin && <><form className="password-form" onSubmit={changePassword}><label>当前密码<input type="password" required value={passwordForm.current} onChange={(event) => setPasswordForm({...passwordForm, current: event.target.value})} /></label><label>新密码（至少 12 位）<input type="password" required minLength={12} value={passwordForm.next} onChange={(event) => setPasswordForm({...passwordForm, next: event.target.value})} /></label><button>修改密码</button></form><button className="delete-account" onClick={deleteOwnAccount}>删除我的账号和全部检视</button></>}
+      {isAdmin && <><form className="invite-form" onSubmit={createInvitation}><label>邀请备注<input value={inviteLabel} onChange={(event) => setInviteLabel(event.target.value)} placeholder="例如：张先生测试" /></label><button>生成 7 天一次性邀请链接</button></form>{shareLink && <div className="share-link"><input readOnly value={shareLink} /><button onClick={copyShareLink}>复制链接</button></div>}<div className="account-list">{adminAccounts.filter((item) => item.role !== "admin").map((item) => <article key={item.id}><div><b>{item.displayName}</b><span>@{item.username} · {item.customerCount} 位客户 · {item.isActive ? "可登录" : item.deletedAt ? "已删除" : "已停用"}</span></div>{!item.deletedAt && <><label>独立 Hermes<select value={item.hermesConnectorKey || ""} onChange={(event) => void assignConnector(item, event.target.value)}><option value="">未连接（不会显示导入入口）</option>{connectorOptions.filter((option) => option.kind === "account").map((option) => <option key={option.key} value={option.key}>{option.key}</option>)}</select></label><button onClick={() => void toggleTester(item)}>{item.isActive ? "停用账号" : "重新启用"}</button><button onClick={() => void makeResetLink(item)}>生成重置链接</button><button className="danger" onClick={() => void deleteTester(item)}>删除账号</button></>}</article>)}</div><div className="invitation-list"><b>最近邀请</b>{adminInvitations.slice(0, 8).map((item) => <span key={item.id}>{item.label || "未命名邀请"} · {item.status}</span>)}</div></>}
+    </section>}
     {showAgent && <form className="agent-settings" onSubmit={saveAgent}>
       <div><span className="eyebrow">REPORT IDENTITY</span><h3>报告顾问信息</h3><p>保存后会进入 PDF、长图与加密离线 HTML。</p></div>
       <label>显示姓名<input required value={agent.display_name} onChange={(event) => setAgent({...agent, display_name: event.target.value})} /></label>
@@ -629,15 +769,15 @@ export default function App() {
             <div className="panorama-title"><div><span>05</span><h3>分类保单明细表</h3></div><p>采用原系统的表格式呈现，可按险种快速查找每一张保单。</p></div>
             {reportView.categories.map((category) => <details className="policy-group" open key={category.key} style={{"--category-color": category.color} as CSSProperties}><summary>{category.label}（共 {category.count} 张）<span>{category.description}</span></summary><div className="data-table-wrap"><table className="policy-table"><thead><tr><th>被保人</th><th>投保人</th><th>保单号</th><th>保单名称</th><th>保险公司</th><th>生效日期</th><th>满期日期</th><th>交费频率</th><th>交费期间</th><th>累计已交</th><th>现金价值</th></tr></thead><tbody>{category.policies.map((policy) => <tr key={policy.policy_number}><td>{policy.insured || "待确认"}</td><td>{policy.applicant || "待确认"}</td><td><code>{policy.policy_number}</code></td><td>{policy.product_name || "产品名称待确认"}</td><td>{policy.insurer || "待确认"}</td><td>{policy.effective_date || "待确认"}</td><td>{policy.expiry_date || "待确认"}</td><td>{policy.payment_frequency || "待确认"}</td><td>{policy.payment_period || "待确认"}</td><td className="number-cell">{money(policy.total_paid)}</td><td className="number-cell">{money(policy.cash_value)}</td></tr>)}</tbody></table></div></details>)}
           </section>
-          <section className="ai-workbench">
+          {isAdmin && <section className="ai-workbench">
             <div className="workbench-heading"><span>可选增值 · 授权后使用</span><h3>AI 深度解读</h3><p>只把已审核的去标识化结构化数据发送到 Hermes；原 PDF、PDF 密码和页面图片不会发送。模型固定为 gpt-5.6-sol，reasoning=medium。</p></div>
             {!aiStatus?.configured && <div className="feature-notice"><b>AI 服务尚未连接</b><p>基础解析、校验和导出不受影响。服务器配置 Hermes 模型网关后即可启用授权。</p></div>}
             {aiStatus?.configured && !aiStatus.authorized && <form className="license-form" onSubmit={activateAI}><label>AI 授权 Key<input type="password" required value={aiKey} onChange={(event) => setAiKey(event.target.value)} placeholder="粘贴获得的授权 Key" /></label><label>当前登录密码<input type="password" autoComplete="current-password" required value={aiCurrentPassword} onChange={(event) => setAiCurrentPassword(event.target.value)} placeholder="用于确认绑定当前账号" /></label><button disabled={aiBusy}>{aiBusy ? "正在验证…" : "验证并绑定当前账号"}</button><small>服务器只保存 Key 指纹和绑定账号，不保存 Key 明文，也不会另存登录密码。</small></form>}
             {aiStatus?.authorized && <div className="ai-entitlement"><div><b>已授权：{aiStatus.username}</b><span>{aiStatus.model} · reasoning={aiStatus.reasoningEffort}</span><small>有效期至 {aiStatus.expiresAt ? new Date(aiStatus.expiresAt).toLocaleDateString("zh-CN") : "待确认"}</small></div><button disabled={aiBusy || active.status !== "confirmed"} onClick={generateAI}>{aiBusy ? "处理中…" : aiAnalysis ? "重新生成草稿" : "生成 AI 解读草稿"}</button></div>}
             {aiStatus?.authorized && aiAnalysis && <div className="ai-editor"><div className="editor-status"><b>{aiAnalysis.approved ? "已人工确认并进入正式报告" : "AI 草稿：尚未进入正式报告"}</b><span>{aiAnalysis.model} · 快照 {aiAnalysis.snapshot_id}</span></div><label>综合摘要<textarea rows={6} value={aiAnalysis.draft.summary} onChange={(event) => setAiAnalysis({...aiAnalysis, approved: false, draft: {...aiAnalysis.draft, summary: event.target.value}})} /></label><div className="claim-editor-list">{aiAnalysis.draft.claims.map((claim, index) => <div className="claim-editor" key={index}><label>标题<input value={claim.title} onChange={(event) => updateAIClaim(index, {title: event.target.value})} /></label><label>重要程度<select value={claim.severity} onChange={(event) => updateAIClaim(index, {severity: event.target.value as AIClaim["severity"]})}><option value="info">提示</option><option value="attention">关注</option><option value="important">重要</option></select></label><label>解读内容<textarea rows={4} value={claim.content} onChange={(event) => updateAIClaim(index, {content: event.target.value})} /></label><label>不确定性/待确认<input value={claim.uncertainty || ""} onChange={(event) => updateAIClaim(index, {uncertainty: event.target.value || null})} /></label><small>证据已在后台校验并随审核快照保留，不在客户报告中展示。</small></div>)}</div><label>AI 声明<textarea rows={3} value={aiAnalysis.draft.disclaimer} onChange={(event) => setAiAnalysis({...aiAnalysis, approved: false, draft: {...aiAnalysis.draft, disclaimer: event.target.value}})} /></label><div className="editor-actions"><button disabled={aiBusy} onClick={saveAI}>保存草稿</button><button className="approve-ai" disabled={aiBusy || aiAnalysis.approved} onClick={approveAI}>{aiAnalysis.approved ? "已确认" : "人工确认并加入报告"}</button></div></div>}
-          </section>
+          </section>}
 
-          <section className="hermes-workbench">
+          {canUseHermes && <section className="hermes-workbench">
             <div className="workbench-heading"><span>HERMES 客户资料</span><h3>关联并追加客户保单检视</h3><p>姓名只用于搜索候选人；同名时必须人工核对后选择。确认后会在对应客户文件夹生成“保单检视.md”，并更新 Nowledge Mem，且不写入 AI 解读。</p></div>
             {hermesLoading && <div className="feature-notice"><b>正在读取 Hermes 客户状态…</b></div>}
             {!hermesLoading && hermesLoadError && <div className="feature-notice integration-error"><b>Hermes 状态暂时无法读取</b><p>{hermesLoadError}</p><button disabled={hermesBusy} onClick={refreshHermesStatus}>重新读取</button></div>}
@@ -670,7 +810,7 @@ export default function App() {
                 <button disabled={hermesBusy} onClick={unlinkHermes}>解除关联并改选客户</button>
               </div>
             </div>}
-          </section>
+          </section>}
         </>}
       </article>
     </section>

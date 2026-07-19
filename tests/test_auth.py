@@ -2,8 +2,9 @@ from dataclasses import replace
 
 import pyotp
 import pytest
-from app.auth import _verify, login
+from app.auth import _verify, ensure_admin_account, login
 from app.config import get_settings
+from app.db import SessionLocal, create_schema
 from app.main import _login_failures, app
 from app.schemas import LoginRequest
 from fastapi import HTTPException, Response
@@ -24,7 +25,15 @@ def auth_settings(**changes):
 def test_login_issues_a_valid_http_only_session() -> None:
     response = Response()
     settings = auth_settings()
-    login(LoginRequest(username="advisor", password="a-strong-test-password"), response, settings)
+    create_schema()
+    with SessionLocal() as db:
+        ensure_admin_account(db, settings)
+        login(
+            LoginRequest(username="advisor", password="a-strong-test-password"),
+            response,
+            settings,
+            db,
+        )
     cookie = response.headers["set-cookie"]
     token = cookie.split(";", 1)[0].split("=", 1)[1]
     assert "HttpOnly" in cookie
@@ -34,17 +43,22 @@ def test_login_issues_a_valid_http_only_session() -> None:
 
 def test_login_rejects_wrong_password_and_checks_totp() -> None:
     settings = auth_settings(totp_secret=pyotp.random_base32())
-    with pytest.raises(HTTPException) as wrong:
-        login(LoginRequest(username="advisor", password="wrong"), Response(), settings)
+    create_schema()
+    with SessionLocal() as db:
+        ensure_admin_account(db, settings)
+        with pytest.raises(HTTPException) as wrong:
+            login(LoginRequest(username="advisor", password="wrong"), Response(), settings, db)
     assert wrong.value.status_code == 401
 
     code = pyotp.TOTP(settings.totp_secret).now()
     response = Response()
-    login(
-        LoginRequest(username="advisor", password="a-strong-test-password", totp=code),
-        response,
-        settings,
-    )
+    with SessionLocal() as db:
+        login(
+            LoginRequest(username="advisor", password="a-strong-test-password", totp=code),
+            response,
+            settings,
+            db,
+        )
     assert "policy_review_session=" in response.headers["set-cookie"]
 
 

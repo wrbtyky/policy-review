@@ -4,6 +4,7 @@ version = "0.6.2"
 description = "移动端优先的保单检视、人工校验与有依据 AI 解读系统"
 requires-python = ">=3.11"
 dependencies = [
+  "argon2-cffi==25.1.0",
   "fastapi==0.139.0",
   "uvicorn[standard]==0.51.0",
   "sqlalchemy==2.0.51",

@@ -5,15 +5,52 @@ import hashlib
 import hmac
 import json
 import time
+import unicodedata
+from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Annotated
 
 import pyotp
+from argon2 import PasswordHasher
+from argon2.exceptions import InvalidHashError, VerifyMismatchError
 from fastapi import Cookie, Depends, HTTPException, Request, Response, status
+from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
+from .db import get_db
+from .models import UserAccount
 from .schemas import LoginRequest
 
 COOKIE_NAME = "policy_review_session"
+LEGACY_ADMIN_ID = "00000000-0000-4000-8000-000000000001"
+PASSWORD_HASHER = PasswordHasher()
+
+
+@dataclass(frozen=True)
+class Principal:
+    account_id: str
+    username: str
+    display_name: str
+    role: str
+
+    @property
+    def is_admin(self) -> bool:
+        return self.role == "admin"
+
+
+def normalize_username(value: str) -> str:
+    return unicodedata.normalize("NFKC", value).strip().lower()
+
+
+def hash_password(password: str) -> str:
+    return PASSWORD_HASHER.hash(password)
+
+
+def verify_password(password: str, encoded: str) -> bool:
+    try:
+        return PASSWORD_HASHER.verify(encoded, password)
+    except (InvalidHashError, VerifyMismatchError):
+        return False
 
 
 def _sign(payload: dict, secret: str) -> str:
@@ -38,19 +75,55 @@ def _verify(token: str, secret: str) -> dict | None:
         return None
 
 
-def login(payload: LoginRequest, response: Response, settings: Settings) -> None:
-    if not (
-        hmac.compare_digest(payload.username, settings.admin_username)
-        and hmac.compare_digest(payload.password, settings.admin_password)
-    ):
-        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号或密码错误")
-    if settings.totp_secret:
-        if not payload.totp or not pyotp.TOTP(settings.totp_secret).verify(
-            payload.totp, valid_window=1
-        ):
-            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="动态验证码错误")
+def ensure_admin_account(db: Session, settings: Settings) -> UserAccount:
+    """Bootstrap the env-configured administrator without storing its plaintext password."""
+    username = normalize_username(settings.admin_username)
+    account = db.get(UserAccount, LEGACY_ADMIN_ID)
+    collision = db.query(UserAccount).filter_by(username=username).one_or_none()
+    if collision and collision.id != LEGACY_ADMIN_ID:
+        raise RuntimeError("APP_ADMIN_USERNAME conflicts with an existing tester account")
+    if account is None:
+        account = UserAccount(
+            id=LEGACY_ADMIN_ID,
+            username=username,
+            display_name="管理员",
+            password_hash=hash_password(settings.admin_password),
+            role="admin",
+            is_active=True,
+            hermes_connector_key="default",
+        )
+    else:
+        account.username = username
+        account.role = "admin"
+        account.is_active = True
+        account.hermes_connector_key = "default"
+        if not verify_password(settings.admin_password, account.password_hash):
+            account.password_hash = hash_password(settings.admin_password)
+            account.session_version += 1
+    db.add(account)
+    db.commit()
+    db.refresh(account)
+    return account
+
+
+def principal_for(account: UserAccount) -> Principal:
+    return Principal(
+        account_id=account.id,
+        username=account.username,
+        display_name=account.display_name,
+        role=account.role,
+    )
+
+
+def issue_session(account: UserAccount, response: Response, settings: Settings) -> None:
     token = _sign(
-        {"sub": settings.admin_username, "exp": int(time.time()) + 12 * 60 * 60},
+        {
+            "uid": account.id,
+            "sub": account.username,
+            "role": account.role,
+            "sv": account.session_version,
+            "exp": int(time.time()) + 12 * 60 * 60,
+        },
         settings.session_secret,
     )
     response.set_cookie(
@@ -64,23 +137,76 @@ def login(payload: LoginRequest, response: Response, settings: Settings) -> None
     )
 
 
+def login(
+    payload: LoginRequest,
+    response: Response,
+    settings: Settings,
+    db: Session,
+) -> Principal:
+    username = normalize_username(payload.username)
+    account = db.query(UserAccount).filter_by(username=username).one_or_none()
+    if not account or not account.is_active or not verify_password(
+        payload.password, account.password_hash
+    ):
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="账号或密码错误")
+    if account.role == "admin" and settings.totp_secret:
+        if not payload.totp or not pyotp.TOTP(settings.totp_secret).verify(
+            payload.totp, valid_window=1
+        ):
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="动态验证码错误")
+    account.last_login_at = datetime.now(UTC)
+    db.add(account)
+    db.commit()
+    issue_session(account, response, settings)
+    return principal_for(account)
+
+
 def logout(response: Response) -> None:
     response.delete_cookie(COOKIE_NAME, path="/")
 
 
-def require_auth(
+def require_principal(
     request: Request,
     token: Annotated[str | None, Cookie(alias=COOKIE_NAME)] = None,
     settings: Settings = Depends(get_settings),
-) -> str:
+    db: Session = Depends(get_db),
+) -> Principal:
     if settings.auth_disabled:
-        return "local-dev"
-    if request.url.path.endswith("/auth/login"):
-        return "anonymous"
+        return principal_for(ensure_admin_account(db, settings))
+    if request.url.path.endswith(("/auth/login", "/auth/register")):
+        return Principal("anonymous", "anonymous", "未登录", "anonymous")
     payload = _verify(token or "", settings.session_secret)
     if not payload:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录")
-    return str(payload["sub"])
+    account_id = str(payload.get("uid") or "")
+    if not account_id and hmac.compare_digest(
+        str(payload.get("sub") or ""), normalize_username(settings.admin_username)
+    ):
+        # Accept a v0.6.2 administrator cookie only during the upgrade window.
+        account_id = LEGACY_ADMIN_ID
+    account = db.get(UserAccount, account_id)
+    if (
+        not account
+        or not account.is_active
+        or int(payload.get("sv", account.session_version)) != account.session_version
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="登录已失效，请重新登录",
+        )
+    return principal_for(account)
 
 
+def require_auth(principal: Annotated[Principal, Depends(require_principal)]) -> str:
+    return principal.username
+
+
+def require_admin(principal: Annotated[Principal, Depends(require_principal)]) -> Principal:
+    if not principal.is_admin:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail="仅管理员可以执行此操作")
+    return principal
+
+
+AuthPrincipal = Annotated[Principal, Depends(require_principal)]
+AdminPrincipal = Annotated[Principal, Depends(require_admin)]
 AuthActor = Annotated[str, Depends(require_auth)]

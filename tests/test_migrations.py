@@ -8,6 +8,7 @@ from sqlalchemy import create_engine, inspect, text
 
 EXPECTED_TABLES = {
     "agent_profiles",
+    "account_invitations",
     "ai_access_grants",
     "ai_messages",
     "ai_sessions",
@@ -19,9 +20,10 @@ EXPECTED_TABLES = {
     "review_jobs",
     "reviews",
     "sync_attempts",
+    "user_accounts",
     "worker_heartbeats",
 }
-EXPECTED_REVISION = "0003_reliability"
+EXPECTED_REVISION = "0004_multi_account"
 
 
 def test_initial_migration_round_trip(tmp_path, monkeypatch) -> None:

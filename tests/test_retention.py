@@ -17,6 +17,7 @@ from app.models import (
     Review,
     ReviewJob,
     SyncAttempt,
+    UserAccount,
 )
 from app.services import cleanup_expired_customer_data, cleanup_expired_jobs
 from sqlalchemy import create_engine, event
@@ -37,6 +38,16 @@ def test_retention_deletes_expired_jobs_and_customer_data(tmp_path) -> None:
     expired_job_dir.mkdir()
 
     with Session(engine) as db:
+        db.add(
+            UserAccount(
+                id="00000000-0000-4000-8000-000000000001",
+                username="admin",
+                display_name="管理员",
+                password_hash="test",
+                role="admin",
+            )
+        )
+        db.flush()
         expired = Customer(name="expired", created_at=now - timedelta(days=8))
         current = Customer(name="current", created_at=now - timedelta(days=6))
         db.add_all([expired, current])
