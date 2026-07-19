@@ -1,4 +1,4 @@
-# 保单检视系统 v0.6.0：零代码部署手册
+# 保单检视系统 v0.6.1：零代码部署手册
 
 这份手册已经按你的实际环境写好：
 
@@ -94,7 +94,7 @@ sudo docker run --rm hello-world
 ```bash
 cd /opt/policy-review
 sudo install -d -m 0700 /var/backups/policy-review-manual
-BACKUP=/var/backups/policy-review-manual/before-v0.6.0-$(date +%Y%m%d-%H%M%S).dump
+BACKUP=/var/backups/policy-review-manual/before-v0.6.1-$(date +%Y%m%d-%H%M%S).dump
 sudo docker compose --env-file .env.production exec -T postgres \
   pg_dump -U policy_review -d policy_review --format=custom | sudo tee "$BACKUP" >/dev/null
 sudo chmod 0600 "$BACKUP"
@@ -130,8 +130,8 @@ git status
 uv run python scripts/scan_tracked_secrets.py
 gh repo create policy-review --private --source . --remote origin
 git push -u origin main
-git push -u origin agent/v0.6.0-hardening
-gh pr create --draft --base main --head agent/v0.6.0-hardening --title "release: policy-review v0.6.0"
+git push -u origin agent/v0.6.1-hardening
+gh pr create --draft --base main --head agent/v0.6.1-hardening --title "release: policy-review v0.6.1"
 ```
 
 仓库必须显示 `Private`。如果仓库名已经存在，不要覆盖，先检查 `git remote -v`。等自动检查全部通过后，再在 GitHub 网页中合并这个 Pull Request。
@@ -147,23 +147,23 @@ GitHub 仓库 → `Settings` → `Rules` → `Rulesets` → `New branch ruleset`
 
 某些私人仓库套餐不能强制审批时，仍坚持只从功能分支合并，不直接改 `main`。
 
-### 5.3 首次把 v0.6.0 的部署文件送到服务器
+### 5.3 首次把 v0.6.1 的部署文件送到服务器
 
-GitHub 的镜像部署会使用服务器现有的 `docker-compose.yml` 和运维脚本，因此第一次升级必须先把 v0.6.0 源码安全复制到 `/opt/policy-review`。以后正常发布镜像时不再重复此步骤。
+GitHub 的镜像部署会使用服务器现有的 `docker-compose.yml` 和运维脚本，因此第一次升级必须先把 v0.6.1 源码安全复制到 `/opt/policy-review`。以后正常发布镜像时不再重复此步骤。
 
 Windows 项目目录执行：
 
 ```powershell
-git archive --format=zip --output "$env:TEMP\policy-review-v0.6.0-source.zip" HEAD
-Get-FileHash "$env:TEMP\policy-review-v0.6.0-source.zip" -Algorithm SHA256
-scp "$env:TEMP\policy-review-v0.6.0-source.zip" ubuntu@43.162.107.129:/tmp/
+git archive --format=zip --output "$env:TEMP\policy-review-v0.6.1-source.zip" HEAD
+Get-FileHash "$env:TEMP\policy-review-v0.6.1-source.zip" -Algorithm SHA256
+scp "$env:TEMP\policy-review-v0.6.1-source.zip" ubuntu@43.162.107.129:/tmp/
 ```
 
 把 PowerShell 显示的 SHA256 记在纸上。服务器执行：
 
 ```bash
 cd /tmp
-sha256sum policy-review-v0.6.0-source.zip
+sha256sum policy-review-v0.6.1-source.zip
 ```
 
 确认两边 SHA256 完全相同，再执行：
@@ -171,16 +171,16 @@ sha256sum policy-review-v0.6.0-source.zip
 ```bash
 sudo apt-get update
 sudo apt-get install -y unzip rsync
-rm -rf /tmp/policy-review-v0.6.0
-mkdir /tmp/policy-review-v0.6.0
-unzip -q /tmp/policy-review-v0.6.0-source.zip -d /tmp/policy-review-v0.6.0
+rm -rf /tmp/policy-review-v0.6.1
+mkdir /tmp/policy-review-v0.6.1
+unzip -q /tmp/policy-review-v0.6.1-source.zip -d /tmp/policy-review-v0.6.1
 sudo install -d -m 0755 /opt/policy-review
 sudo rsync -a --delete \
   --exclude='.env.production' \
   --exclude='.release-current' \
-  /tmp/policy-review-v0.6.0/ /opt/policy-review/
+  /tmp/policy-review-v0.6.1/ /opt/policy-review/
 sudo chown -R ubuntu:ubuntu /opt/policy-review
-rm -rf /tmp/policy-review-v0.6.0 /tmp/policy-review-v0.6.0-source.zip
+rm -rf /tmp/policy-review-v0.6.1 /tmp/policy-review-v0.6.1-source.zip
 ```
 
 原有 `.env.production` 会保留。`--delete` 只清理旧源码文件，不会删除 Docker 数据库卷或 `/var/backups`。
@@ -324,15 +324,15 @@ ssh-keyscan -t ed25519 43.162.107.129
 
 核对指纹一致后，才把 `ssh-keyscan` 输出的整行填入 `DEPLOY_HOST_KEY`。
 
-## 11. 发布 v0.6.0 镜像
+## 11. 发布 v0.6.1 镜像
 
 先确保 GitHub CI 全部绿色，然后在 Windows 项目目录执行：
 
 ```powershell
 git switch main
 git pull --ff-only
-git tag -a v0.6.0 -m "policy-review v0.6.0"
-git push origin v0.6.0
+git tag -a v0.6.1 -m "policy-review v0.6.1"
+git push origin v0.6.1
 ```
 
 GitHub 的 `Actions` → `Release images` 会测试并发布两个私人 GHCR 镜像，同时生成包含提交 SHA、镜像摘要和 SBOM 的 Release。
@@ -343,7 +343,7 @@ GitHub 的 `Actions` → `Release images` 会测试并发布两个私人 GHCR �
 
 GitHub → `Actions` → `Deploy production` → `Run workflow`：
 
-1. 输入 `v0.6.0`；
+1. 输入 `v0.6.1`；
 2. 点击绿色 `Run workflow`；
 3. 等待所有步骤变绿。
 
@@ -438,7 +438,7 @@ sudo docker compose --env-file /opt/policy-review/.env.production ps
 
 先停止写入并创建当前状态备份。只把 restic 快照恢复到隔离目录，核对 `SHA256SUMS` 和 `pg_restore --list` 后，再制定正式恢复窗口。不要直接把月度验证目录覆盖到 `/opt` 或客户目录。
 
-每个 v0.6.0 备份都带有 `deletion-tombstones.json`。正式恢复旧数据库后，必须从 R2 的“最新快照”取出这份墓碑文件，并在重新开放网页前执行：
+每个 v0.6.1 备份都带有 `deletion-tombstones.json`。正式恢复旧数据库后，必须从 R2 的“最新快照”取出这份墓碑文件，并在重新开放网页前执行：
 
 ```bash
 cd /opt/policy-review
