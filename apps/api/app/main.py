@@ -10,8 +10,6 @@ from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as package_version
 from threading import Lock
 from uuid import uuid4
 
@@ -83,6 +81,7 @@ from .models import (
     SyncAttempt,
     UserAccount,
 )
+from .release_meta import application_version, release_metadata
 from .reports import render_encrypted_html, render_long_png, render_pdf
 from .review_domain import normalize_review_data
 from .schemas import (
@@ -135,10 +134,7 @@ def _prune_login_failures(now: float) -> None:
         else:
             _login_failures.pop(client_key, None)
 
-try:
-    APP_VERSION = package_version("policy-review")
-except PackageNotFoundError:  # pragma: no cover - only for an unpackaged source tree
-    APP_VERSION = "0.6.3"
+APP_VERSION = application_version()
 
 
 @asynccontextmanager
@@ -269,6 +265,16 @@ def health(config: Settings = Depends(get_settings)) -> dict:
         "integration": {"enabled": config.integration_enabled},
         "retention": {"days": config.data_retention_days},
     }
+
+
+def _application_meta() -> dict[str, str | None]:
+    return release_metadata()
+
+
+@app.get("/api/meta")
+@app.get("/api/v1/meta")
+def application_meta() -> dict[str, str | None]:
+    return _application_meta()
 
 
 @app.get("/api/health/live")
@@ -1067,6 +1073,7 @@ def patch_review(
     values = payload.model_dump(exclude_unset=True, mode="json")
     requested_revision = values.pop("revision", None)
     requested_schema = values.pop("schema_version", review.schema_version)
+    premium_decision = values.pop("premium_reconciliation", None)
     if requested_schema != review.schema_version:
         raise HTTPException(status_code=409, detail="审核数据版本不兼容，请刷新页面后重试")
     if requested_revision is None:
@@ -1079,7 +1086,18 @@ def patch_review(
             raise HTTPException(status_code=422, detail="客户姓名不能为空")
         review.customer.name = name
 
-    summary = values.get("summary", review.summary_json)
+    summary = dict(values.get("summary", review.summary_json))
+    schedules_changed = "schedules" in values
+    if premium_decision is not None:
+        reconciliation = dict(summary.get("premium_reconciliation") or {})
+        reconciliation.update(premium_decision)
+        reconciliation.update(
+            {
+                "confirmed_by": actor,
+                "confirmed_at": datetime.now(UTC).isoformat(),
+            }
+        )
+        summary["premium_reconciliation"] = reconciliation
     policies = values.get("policies", review.policies_json)
     schedules = values.get("schedules", review.schedules_json)
     issues = values.get("issues", review.issues_json)
@@ -1089,7 +1107,13 @@ def patch_review(
             review.policies_json,
             review.schedules_json,
             review.issues_json,
-        ) = normalize_review_data(summary, policies, schedules, issues)
+        ) = normalize_review_data(
+            summary,
+            policies,
+            schedules,
+            issues,
+            invalidate_premium_selection=schedules_changed and premium_decision is None,
+        )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="审核数据结构不正确") from exc
     review.revision += 1
@@ -1102,6 +1126,23 @@ def patch_review(
             payload_json={"revision": review.revision, "schema_version": review.schema_version},
         )
     )
+    if premium_decision is not None:
+        reconciliation = review.summary_json.get("premium_reconciliation") or {}
+        db.add(
+            AuditEvent(
+                account_id=principal.account_id,
+                event_type="review.premium.reconciled",
+                actor=actor,
+                entity_id=review.id,
+                payload_json={
+                    "revision": review.revision,
+                    "selected_basis": reconciliation.get("selected_basis"),
+                    "reported_total": reconciliation.get("reported_total"),
+                    "schedule_total": reconciliation.get("schedule_total"),
+                    "difference": reconciliation.get("difference"),
+                },
+            )
+        )
     db.commit()
     db.refresh(review)
     return serialize_review(review)
@@ -1182,6 +1223,9 @@ def confirm_review(
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="审核数据结构不正确，不能发布") from exc
+    reconciliation = review.summary_json.get("premium_reconciliation") or {}
+    if review.schema_version >= 2 and reconciliation.get("requires_confirmation"):
+        raise HTTPException(status_code=409, detail="未来一年缴费差异尚未选择正式采用口径")
     if any(
         item.get("severity") != "info" and not item.get("resolved") for item in review.issues_json
     ):

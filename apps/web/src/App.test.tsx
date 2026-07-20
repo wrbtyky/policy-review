@@ -74,8 +74,9 @@ describe("App", () => {
     render(<App />);
 
     expect(await screen.findByRole("heading", {name: "登录衡见"})).toBeInTheDocument();
-    expect(mock).toHaveBeenCalledOnce();
-    expect(String(mock.mock.calls[0][0])).toContain("/api/v1/auth/status");
+    const requestedPaths = mock.mock.calls.map((call) => String(call[0]));
+    expect(requestedPaths.some((path) => path.includes("/api/v1/auth/status"))).toBe(true);
+    expect(requestedPaths.some((path) => path.includes("/api/v1/reviews"))).toBe(false);
   });
 
   it("声明确认按账号隔离，不能沿用同一浏览器中其他账号的确认", async () => {

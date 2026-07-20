@@ -2,14 +2,34 @@ import { FormEvent, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {api, ApiError, apiResponse, setUnauthorizedHandler} from "./api";
 import PolicyEditor from "./components/PolicyEditor";
+import PremiumReconciliationEditor from "./components/PremiumReconciliationEditor";
 import {pollDeletionJob, pollReviewJob} from "./polling";
 import type {
   AccountInvitation, AdminAccount, AgentProfile, AIAnalysis, AIClaim, AIStatus,
-  AuthAccount, AuthStatus, CandidateMatch, DeletionJob, HermesLinkStatus,
+  AppMeta, AuthAccount, AuthStatus, CandidateMatch, DeletionJob, HermesLinkStatus,
   PolicyRecord, Review, ReviewView,
+  ScheduleRecord,
 } from "./types";
 
 type ExportFormat = "pdf" | "png" | "html";
+
+const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "0.6.4").replace(/^v/, "");
+const BUILD_RELEASED_AT = import.meta.env.VITE_RELEASED_AT || null;
+
+const dateLabel = (value?: string | null, withTime = false) => {
+  if (!value) return "开发构建";
+  const parsed = new Date(value);
+  if (Number.isNaN(parsed.getTime())) return value;
+  return new Intl.DateTimeFormat("zh-CN", {
+    timeZone: "Asia/Hong_Kong", year: "numeric", month: "2-digit", day: "2-digit",
+    ...(withTime ? {hour: "2-digit", minute: "2-digit", hour12: false} : {}),
+  }).format(parsed);
+};
+
+function VersionStamp({meta}: {meta: AppMeta | null}) {
+  const version = (meta?.version || BUILD_VERSION).replace(/^v/, "");
+  return <span className="version-stamp">v{version} · 发布于 {dateLabel(meta?.releasedAt || BUILD_RELEASED_AT)}</span>;
+}
 
 const CONSENT_VERSION = "privacy-v2";
 const consentStorageKey = (accountId: string) => `policy-review-consent:${accountId}`;
@@ -50,6 +70,7 @@ const syncField = (sync: HermesLinkStatus["sync"], camel: "fileStatus" | "memory
 };
 
 export default function App() {
+  const [appMeta, setAppMeta] = useState<AppMeta | null>(null);
   const [authLink, setAuthLink] = useState(() => {
     const params = new URLSearchParams(window.location.hash.replace(/^#/, ""));
     const result = {invite: params.get("invite") || "", reset: params.get("reset") || ""};
@@ -99,6 +120,7 @@ export default function App() {
   const [hermesCandidates, setHermesCandidates] = useState<CandidateMatch[]>([]);
   const [hermesBusy, setHermesBusy] = useState(false);
   const [policySaving, setPolicySaving] = useState(false);
+  const [premiumSaving, setPremiumSaving] = useState(false);
   const pollController = useRef<AbortController | null>(null);
   const deletionController = useRef<AbortController | null>(null);
   const uploadInputRef = useRef<HTMLInputElement | null>(null);
@@ -106,6 +128,7 @@ export default function App() {
   activeReviewId.current = active?.id || null;
   const isAdmin = authDisabled || account?.role === "admin";
   const canUseHermes = Boolean(account?.hermesConnected);
+  const updateAvailable = Boolean(appMeta?.version && appMeta.version.replace(/^v/, "") !== BUILD_VERSION);
 
   function resetAuthenticatedState() {
     pollController.current?.abort();
@@ -134,6 +157,7 @@ export default function App() {
 
   useEffect(() => {
     setUnauthorizedHandler(resetAuthenticatedState);
+    void api<AppMeta>("/api/v1/meta").then(setAppMeta).catch(() => undefined);
     void (async () => {
       try {
         const status = await api<AuthStatus>("/api/v1/auth/status");
@@ -161,6 +185,12 @@ export default function App() {
       deletionController.current?.abort();
     };
   }, []);
+
+  async function reloadForUpdate() {
+    const registration = await navigator.serviceWorker?.getRegistration().catch(() => undefined);
+    await registration?.update().catch(() => undefined);
+    window.location.reload();
+  }
   useEffect(() => { setCustomerName(active?.customer_name || ""); }, [active?.id]);
   useEffect(() => {
     setAiAnalysis(null); setHermesCandidates([]); setHermesStatus(null); setHermesLoadError(null);
@@ -410,6 +440,32 @@ export default function App() {
         ? "这份报告已在别处更新。请刷新后重新核对，系统没有覆盖较新的修改。"
         : (error as Error).message);
     } finally { setPolicySaving(false); }
+  }
+
+  async function savePremiumReconciliation(
+    schedules: ScheduleRecord[], selectedBasis: "reported" | "schedule", note: string,
+    reportedTotal: number,
+  ) {
+    if (!active) return;
+    setPremiumSaving(true);
+    try {
+      const updated = await api<Review>(`/api/v1/reviews/${active.id}/draft`, {
+        method: "PATCH", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({
+          schema_version: active.schema_version ?? active.schemaVersion ?? 1,
+          revision: active.revision,
+          summary: {...active.summary, reported_next_year_premium: reportedTotal},
+          schedules,
+          premium_reconciliation: {selected_basis: selectedBasis, confirmation_note: note || null},
+        }),
+      });
+      setActive(updated); await refresh(updated.id);
+      setMessage("未来一年缴费明细已重新勾稽，正式采用口径和核对记录已保存");
+    } catch (error) {
+      setMessage(error instanceof ApiError && error.status === 409
+        ? "这份报告已在别处更新。请刷新后重新核对缴费明细。"
+        : (error as Error).message);
+    } finally { setPremiumSaving(false); }
   }
 
   async function saveCustomerName() {
@@ -708,20 +764,21 @@ export default function App() {
     insights: {checklist: [], highlights: [], memberAttention: [], primaryConcern: null},
   };
 
-  if (!authReady) return <main className="auth-screen"><div className="auth-card"><span className="eyebrow">POLICY REVIEW</span><h1>衡见</h1><p>正在检查私有服务…</p></div></main>;
-  if (!authenticated && authLink.invite) return <main className="auth-screen"><form className="auth-card" onSubmit={registerAccount}><span className="eyebrow">ONE-TIME INVITATION</span><h1>创建测试账号</h1><p>{message}</p><label>账号名（英文、数字）<input autoComplete="username" required minLength={3} value={registerForm.username} onChange={(event) => setRegisterForm({...registerForm, username: event.target.value})} /></label><label>显示姓名<input required value={registerForm.displayName} onChange={(event) => setRegisterForm({...registerForm, displayName: event.target.value})} /></label><label>设置密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={registerForm.password} onChange={(event) => setRegisterForm({...registerForm, password: event.target.value})} /></label><button>创建独立账号</button><small>邀请码只能使用一次。账号默认不能访问 AI，也不会连接管理员的 Hermes。</small></form></main>;
-  if (!authenticated && authLink.reset) return <main className="auth-screen"><form className="auth-card" onSubmit={resetAccountPassword}><span className="eyebrow">ONE-TIME RESET</span><h1>重置登录密码</h1><p>{message}</p><label>本人恢复密钥<input type="password" autoComplete="off" required minLength={32} value={resetRecoveryKey} onChange={(event) => setResetRecoveryKey(event.target.value)} /></label><label>新密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button>重置并登录</button><small>必须同时具有管理员生成的一次性链接和测试者本人保存的恢复密钥。管理员单独不能重置或登录测试者账号。</small></form></main>;
-  if (!authenticated) return <main className="auth-screen"><form className="auth-card" onSubmit={signIn}><span className="eyebrow">PRIVATE POLICY REVIEW</span><h1>登录衡见</h1><p>{message}</p><label>账号<input autoComplete="username" required value={loginForm.username} onChange={(event) => setLoginForm({...loginForm, username: event.target.value})} /></label><label>密码<input type="password" autoComplete="current-password" required value={loginForm.password} onChange={(event) => setLoginForm({...loginForm, password: event.target.value})} /></label><label>动态验证码（管理员如已配置）<input inputMode="numeric" autoComplete="one-time-code" value={loginForm.totp} onChange={(event) => setLoginForm({...loginForm, totp: event.target.value})} /></label><button>安全登录</button></form></main>;
-  if (recoveryKey) return <main className="auth-screen"><section className="auth-card"><span className="eyebrow">ACCOUNT RECOVERY</span><h1>保存本人恢复密钥</h1><p>该密钥只显示这一次，服务器仅保存不可逆哈希，管理员也无法查看。以后重置密码时必须使用。</p><label>恢复密钥<input aria-label="恢复密钥" readOnly value={recoveryKey} /></label><button type="button" onClick={copyRecoveryKey}>复制恢复密钥</button><button type="button" onClick={() => setRecoveryKey("")}>我已安全保存，继续</button><small>不要把恢复密钥发给管理员；若同时遗失密码和恢复密钥，只能删除旧账号后重新邀请。</small></section></main>;
-  if (!consentAccepted) return <main className="consent-screen"><form className="consent-card" onSubmit={acceptConsent}><div className="consent-heading"><span className="eyebrow">BEFORE YOU START</span><h1>使用前请确认</h1><p>三项声明必须逐项阅读并勾选，确认后才能进入上传页面。本次确认只在当前浏览器会话内有效。</p></div><div className="consent-list">{CONSENT_ITEMS.map((item, index) => <label className={consents[item.key] ? "consent-item checked" : "consent-item"} key={item.key}><input type="checkbox" checked={Boolean(consents[item.key])} onChange={(event) => setConsents({...consents, [item.key]: event.target.checked})} /><span><b>{index + 1}. {item.title}</b><small>{item.text}</small></span></label>)}</div><button disabled={!CONSENT_ITEMS.every((item) => consents[item.key])}>我已阅读并同意以上三项声明</button></form></main>;
+  if (!authReady) return <main className="auth-screen"><div className="auth-card"><span className="eyebrow">POLICY REVIEW</span><h1>衡见</h1><p>正在检查私有服务…</p><VersionStamp meta={appMeta} /></div></main>;
+  if (!authenticated && authLink.invite) return <main className="auth-screen"><form className="auth-card" onSubmit={registerAccount}><span className="eyebrow">ONE-TIME INVITATION</span><h1>创建测试账号</h1><p>{message}</p><label>账号名（英文、数字）<input autoComplete="username" required minLength={3} value={registerForm.username} onChange={(event) => setRegisterForm({...registerForm, username: event.target.value})} /></label><label>显示姓名<input required value={registerForm.displayName} onChange={(event) => setRegisterForm({...registerForm, displayName: event.target.value})} /></label><label>设置密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={registerForm.password} onChange={(event) => setRegisterForm({...registerForm, password: event.target.value})} /></label><button>创建独立账号</button><small>邀请码只能使用一次。账号默认不能访问 AI，也不会连接管理员的 Hermes。</small><VersionStamp meta={appMeta} /></form></main>;
+  if (!authenticated && authLink.reset) return <main className="auth-screen"><form className="auth-card" onSubmit={resetAccountPassword}><span className="eyebrow">ONE-TIME RESET</span><h1>重置登录密码</h1><p>{message}</p><label>本人恢复密钥<input type="password" autoComplete="off" required minLength={32} value={resetRecoveryKey} onChange={(event) => setResetRecoveryKey(event.target.value)} /></label><label>新密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button>重置并登录</button><small>必须同时具有管理员生成的一次性链接和测试者本人保存的恢复密钥。管理员单独不能重置或登录测试者账号。</small><VersionStamp meta={appMeta} /></form></main>;
+  if (!authenticated) return <main className="auth-screen"><form className="auth-card" onSubmit={signIn}><span className="eyebrow">PRIVATE POLICY REVIEW</span><h1>登录衡见</h1><p>{message}</p><label>账号<input autoComplete="username" required value={loginForm.username} onChange={(event) => setLoginForm({...loginForm, username: event.target.value})} /></label><label>密码<input type="password" autoComplete="current-password" required value={loginForm.password} onChange={(event) => setLoginForm({...loginForm, password: event.target.value})} /></label><label>动态验证码（管理员如已配置）<input inputMode="numeric" autoComplete="one-time-code" value={loginForm.totp} onChange={(event) => setLoginForm({...loginForm, totp: event.target.value})} /></label><button>安全登录</button><VersionStamp meta={appMeta} /></form></main>;
+  if (recoveryKey) return <main className="auth-screen"><section className="auth-card"><span className="eyebrow">ACCOUNT RECOVERY</span><h1>保存本人恢复密钥</h1><p>该密钥只显示这一次，服务器仅保存不可逆哈希，管理员也无法查看。以后重置密码时必须使用。</p><label>恢复密钥<input aria-label="恢复密钥" readOnly value={recoveryKey} /></label><button type="button" onClick={copyRecoveryKey}>复制恢复密钥</button><button type="button" onClick={() => setRecoveryKey("")}>我已安全保存，继续</button><small>不要把恢复密钥发给管理员；若同时遗失密码和恢复密钥，只能删除旧账号后重新邀请。</small><VersionStamp meta={appMeta} /></section></main>;
+  if (!consentAccepted) return <main className="consent-screen"><form className="consent-card" onSubmit={acceptConsent}><div className="consent-heading"><span className="eyebrow">BEFORE YOU START</span><h1>使用前请确认</h1><p>三项声明必须逐项阅读并勾选，确认后才能进入上传页面。本次确认只在当前浏览器会话内有效。</p></div><div className="consent-list">{CONSENT_ITEMS.map((item, index) => <label className={consents[item.key] ? "consent-item checked" : "consent-item"} key={item.key}><input type="checkbox" checked={Boolean(consents[item.key])} onChange={(event) => setConsents({...consents, [item.key]: event.target.checked})} /><span><b>{index + 1}. {item.title}</b><small>{item.text}</small></span></label>)}</div><button disabled={!CONSENT_ITEMS.every((item) => consents[item.key])}>我已阅读并同意以上三项声明</button><VersionStamp meta={appMeta} /></form></main>;
 
   return <main>
     <header className="topbar">
       <div><span className="eyebrow">POLICY REVIEW</span><h1>衡见</h1></div>
-      <div className="top-actions"><span className="privacy">{account?.displayName || account?.username} · 私有 7 天</span><button onClick={() => setShowAgent(!showAgent)}>顾问信息</button>{!authDisabled && <button onClick={() => { const next = !showAccountSettings; setShowAccountSettings(next); if (next && isAdmin) void loadAdminSettings(); }}>账号设置</button>}{!authDisabled && <button className="subtle" onClick={signOut}>退出</button>}</div>
+      <div className="top-actions"><VersionStamp meta={appMeta} /><span className="privacy">{account?.displayName || account?.username} · 私有 7 天</span><button onClick={() => setShowAgent(!showAgent)}>顾问信息</button>{!authDisabled && <button onClick={() => { const next = !showAccountSettings; setShowAccountSettings(next); if (next && isAdmin) void loadAdminSettings(); }}>账号设置</button>}{!authDisabled && <button className="subtle" onClick={signOut}>退出</button>}</div>
     </header>
+    {updateAvailable && <div className="update-banner" role="status"><span>系统已发布 v{appMeta?.version}，当前页面仍是 v{BUILD_VERSION}。</span><button onClick={reloadForUpdate}>更新并刷新</button></div>}
     {showAccountSettings && <section className="account-settings">
-      <div className="workbench-heading"><span>ACCOUNT SECURITY</span><h3>{isAdmin ? "测试账号与独立 Hermes" : "我的账号"}</h3><p>{isAdmin ? "管理员只管理账号状态和连接归属，默认不查看测试者的客户内容。每个账号必须单独绑定 Hermes；未绑定时没有导入入口。" : "你只能访问自己上传的客户资料；账号默认不连接管理员的 Hermes。"}</p></div>
+      <div className="workbench-heading"><span>ACCOUNT SECURITY</span><h3>{isAdmin ? "测试账号与独立 Hermes" : "我的账号"}</h3><p>{isAdmin ? "管理员只管理账号状态和连接归属，默认不查看测试者的客户内容。每个账号必须单独绑定 Hermes；未绑定时没有导入入口。" : "你只能访问自己上传的客户资料；账号默认不连接管理员的 Hermes。"}</p><small className="deployment-time">当前版本 v{appMeta?.version || BUILD_VERSION} · 本服务器上线于 {dateLabel(appMeta?.deployedAt, true)}</small></div>
       {!isAdmin && <><form className="password-form" onSubmit={changePassword}><label>当前密码<input type="password" required value={passwordForm.current} onChange={(event) => setPasswordForm({...passwordForm, current: event.target.value})} /></label><label>新密码（至少 12 位）<input type="password" required minLength={12} value={passwordForm.next} onChange={(event) => setPasswordForm({...passwordForm, next: event.target.value})} /></label><button>修改密码</button></form><button className="delete-account" onClick={deleteOwnAccount}>删除我的账号和全部检视</button></>}
       {isAdmin && <><form className="invite-form" onSubmit={createInvitation}><label>邀请备注<input value={inviteLabel} onChange={(event) => setInviteLabel(event.target.value)} placeholder="例如：张先生测试" /></label><button>生成 7 天一次性邀请链接</button></form>{shareLink && <div className="share-link"><input readOnly value={shareLink} /><button onClick={copyShareLink}>复制链接</button></div>}<div className="account-list">{adminAccounts.filter((item) => item.role !== "admin").map((item) => <article key={item.id}><div><b>{item.displayName}</b><span>@{item.username} · {item.customerCount} 位客户 · {item.isActive ? "可登录" : item.deletedAt ? "已删除" : "已停用"}</span></div>{!item.deletedAt && <><label>独立 Hermes<select value={item.hermesConnectorKey || ""} onChange={(event) => void assignConnector(item, event.target.value)}><option value="">未连接（不会显示导入入口）</option>{connectorOptions.filter((option) => option.kind === "account").map((option) => <option key={option.key} value={option.key}>{option.key}</option>)}</select></label><button onClick={() => void toggleTester(item)}>{item.isActive ? "停用账号" : "重新启用"}</button>{item.isActive && <button onClick={() => void makeResetLink(item)}>生成重置链接</button>}<button className="danger" onClick={() => void deleteTester(item)}>删除账号</button></>}</article>)}</div><div className="invitation-list"><b>最近邀请</b>{adminInvitations.slice(0, 8).map((item) => <span key={item.id}>{item.label || "未命名邀请"} · {item.status}</span>)}</div></>}
     </section>}
@@ -735,7 +792,7 @@ export default function App() {
       <button className="save-agent">保存顾问信息</button>
     </form>}
     <section className="hero">
-      <div><p className="eyebrow">让复杂保单回到清晰事实</p><h2>上传一次，校验后直接交付。</h2><p aria-live="polite" role="status">{message}</p></div>
+      <div><p className="eyebrow">让复杂保单回到清晰事实</p><h2>保单检视工作台</h2><p className="hero-subtitle">上传 PDF，核对数据并导出清晰报告。</p><p aria-live="polite" role="status">{message}</p></div>
       <form className="upload" onSubmit={upload}>
         <label>选择加密 PDF<input ref={uploadInputRef} type="file" accept="application/pdf" multiple onChange={(event) => setFiles(Array.from(event.target.files || []))} /></label>
         {files.map((file, index) => <label key={`${file.name}-${index}`}>{file.name}<input type="password" value={passwords[index] || ""} onChange={(event) => setPasswords({...passwords, [index]: event.target.value})} placeholder="密码只在本次任务内存中使用" /></label>)}
@@ -793,7 +850,7 @@ export default function App() {
           {active.schedules.length > 0 && <section className="panorama-section" id="payment-view">
             <div className="panorama-title"><div><span>04</span><h3>未来缴费与家庭现金流</h3></div><p>同时展示未来一年和未来十年待交费，是否形成压力仍需结合家庭收入与负债。</p></div>
             <div className="cashflow-metrics"><div><span>未来一年待交</span><b>{money(active.summary.next_year_premium)}</b></div><div><span>未来十年待交</span><b>{money(active.summary.future_ten_year_premium || 0)}</b></div><div><span>未来全部待交</span><b>{money(active.summary.future_total_premium || 0)}</b></div></div>
-            <div className="data-table-wrap"><table className="payment-table"><thead><tr><th>月份</th><th>预计待交</th><th>涉及保单</th><th>保单号</th></tr></thead><tbody>{active.schedules.map((item) => <tr key={item.month}><td>{item.month}</td><td className="number-cell">{money(item.amount)}</td><td>{(item.policy_numbers || []).length} 张</td><td>{(item.policy_numbers || []).join("、") || "—"}</td></tr>)}</tbody></table></div>
+            <PremiumReconciliationEditor review={active} saving={premiumSaving} onSave={savePremiumReconciliation} />
             {reportView.annualRows.length > 0 && <><div className="subsection-title"><h4>未来十年年度待交</h4><span>数据来自原报告“未来年度交费明细”</span></div><div className="annual-bars">{reportView.annualRows.map((item) => { const max = Math.max(...reportView.annualRows.map((row) => Number(row.amount) || 0), 1); return <div key={item.year}><span>{item.year}</span><i><u style={{width: `${Math.max(3, Number(item.amount) / max * 100)}%`}} /></i><b>{money(item.amount)}</b></div>; })}</div></>}
           </section>}
 
@@ -846,5 +903,6 @@ export default function App() {
         </>}
       </article>
     </section>
+    <footer className="app-footer"><VersionStamp meta={appMeta} /><span>非保险公司官方系统 · 结论仅供参考与研究</span></footer>
   </main>;
 }

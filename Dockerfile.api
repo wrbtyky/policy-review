@@ -1,10 +1,12 @@
 FROM python:3.12-slim-bookworm
 
 ARG UV_VERSION=0.11.21
+ARG APP_RELEASED_AT=""
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    PATH="/app/.venv/bin:$PATH"
+    PATH="/app/.venv/bin:$PATH" \
+    APP_RELEASED_AT="${APP_RELEASED_AT}"
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \

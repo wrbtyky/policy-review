@@ -1,4 +1,4 @@
-# 衡见 · 保单检视 v0.6.3
+# 衡见 · 保单检视 v0.6.4
 
 这是一个移动端优先的保单 PDF 解析、人工校验和报告系统。基础流程完全不依赖 AI：营销员可以在手机、iPad 或电脑上传加密 PDF，核对保单字段，然后导出 PDF、长图或离线 HTML。
 
@@ -19,6 +19,9 @@ AI 深度解读默认关闭，是以后可按授权启用的可选能力。Herme
 - Docker Compose 部署 PostgreSQL、API、Worker、PWA 和 Caddy；Redis 已移除。
 - GitHub Actions 自动测试、密钥与漏洞扫描、构建私有 GHCR 镜像；生产只按镜像摘要部署，不使用 `latest`。
 - restic 对备份先在服务器本地加密，再复制到 Cloudflare R2；两处都最长保留 7 天。
+- 发布升级前的回滚快照只保留最新一份；新版本健康检查成功后，自动删除更早的手工版本备份。
+- 月度缴费同时保留原报告概览与逐月合计，缺失续页、差额、来源页码和人工采用口径均可追溯。
+- 页面和导出报告显示版本发布日期，账号设置显示当前服务器实际上线时间。
 
 ## 部署参数示例
 
@@ -87,9 +90,10 @@ npm run dev
 - [v0.6.2 发布说明](docs/RELEASE_0.6.2_ZH.md)
 - [v0.6.3 多账号测试版说明](docs/RELEASE_0.6.3_ZH.md)
 - [v0.6.3 傻瓜式升级与朋友测试](docs/UPGRADE_0.6.3_ZH.md)
+- [v0.6.4 页面与缴费核对升级](docs/UPGRADE_0.6.4_ZH.md)
 - [v0.6.1 发布说明](docs/RELEASE_0.6.1_ZH.md)
 - [v0.6.0 安全升级说明](docs/RELEASE_0.6.0_ZH.md)
 - [私密真实报告回归测试](docs/PRIVATE_REGRESSION_ZH.md)
 - [当前实施状态](IMPLEMENTATION_STATUS.md)
 
-`docs/HOTFIX_*.md` 是旧版本的历史记录，不再作为当前部署步骤。v0.6.3 升级请只看上面的 v0.6.3 中文说明。
+`docs/HOTFIX_*.md` 是旧版本的历史记录，不再作为当前部署步骤。已经运行 v0.6.3 时，请使用 v0.6.4 升级说明。

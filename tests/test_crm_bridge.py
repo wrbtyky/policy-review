@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import time
 from pathlib import Path
 
 import pytest
@@ -269,7 +270,17 @@ def test_customer_id_survives_folder_rename(tmp_path: Path) -> None:
     store.append(external_customer_id, _payload(), SNAPSHOT)
 
     renamed = customer.with_name("示例客户（新目录名）")
-    customer.rename(renamed)
+    # Windows Defender/indexing can hold a newly replaced file for a few
+    # milliseconds. Retry only the external folder rename simulation; a
+    # persistent lock still fails the test.
+    for attempt in range(10):
+        try:
+            customer.rename(renamed)
+            break
+        except PermissionError:
+            if attempt == 9:
+                raise
+            time.sleep(0.05)
     candidate = store.search("示例客户")[0]
     assert candidate["external_customer_id"] == external_customer_id
     assert store.get(external_customer_id)["display_name"] == "示例客户（新目录名）"

@@ -35,17 +35,18 @@ from reportlab.platypus import (
 
 from .ai_service import approved_analysis
 from .models import AgentProfile, Review
+from .release_meta import release_metadata
 from .report_view import build_report_view
 
 REPORT_TITLE = "保障全景检视报告"
 DISCLAIMER = (
     "本报告依据上传资料整理，不代表任何保险公司官方意见；关键信息请以保险合同及保险公司核定为准。"
 )
-GREEN = colors.HexColor("#15382F")
-GOLD = colors.HexColor("#B98B49")
-PAPER = colors.HexColor("#F7F4EC")
-INK = colors.HexColor("#1A302A")
-MUTED = colors.HexColor("#66766F")
+GREEN = colors.HexColor("#173A56")
+GOLD = colors.HexColor("#8B1E3F")
+PAPER = colors.HexColor("#F4F7FB")
+INK = colors.HexColor("#1F3553")
+MUTED = colors.HexColor("#667085")
 
 
 def _font_candidates() -> list[Path]:
@@ -137,6 +138,7 @@ def report_data(review: Review, profile: AgentProfile | None = None) -> dict[str
         },
         "disclaimer": DISCLAIMER,
         "aiAnalysis": approved_analysis(review),
+        "release": release_metadata(),
     }
     data["view"] = build_report_view(data)
     return data
@@ -648,26 +650,86 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
         )
 
     if view["scheduleRows"]:
+        reconciliation = summary.get("premium_reconciliation") or {}
+        reconciliation_rows = [
+            [
+                Paragraph("原报告概览", table_inverse),
+                Paragraph("逐月明细合计", table_inverse),
+                Paragraph("两者差额", table_inverse),
+            ],
+            [
+                Paragraph(_money(reconciliation.get("reported_total")), table_body),
+                Paragraph(_money(reconciliation.get("schedule_total")), table_body),
+                Paragraph(_money(reconciliation.get("difference")), table_body),
+            ],
+        ]
+        reconciliation_table = Table(reconciliation_rows, colWidths=[57.3 * mm] * 3)
+        reconciliation_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#244B70")),
+                    ("BACKGROUND", (0, 1), (-1, -1), colors.HexColor("#F3F7FB")),
+                    ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
+                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ]
+            )
+        )
+        selected_label = {
+            "reported": "正式采用原报告概览",
+            "schedule": "正式采用逐月明细合计",
+        }.get(reconciliation.get("selected_basis"), "缴费口径待人工确认")
+        reconciliation_note = reconciliation.get("confirmation_note")
+        reconciliation_text = selected_label
+        if reconciliation_note:
+            reconciliation_text += f"；核对说明：{reconciliation_note}"
         schedule_rows = [
             [
                 Paragraph("月份", table_inverse),
-                Paragraph("预计待交", table_inverse),
-                Paragraph("涉及保单", table_inverse),
-                Paragraph("保单号", table_inverse),
+                Paragraph("月度表金额", table_inverse),
+                Paragraph("逐保单明细", table_inverse),
+                Paragraph("来源", table_inverse),
+                Paragraph("月内勾稽", table_inverse),
             ]
         ]
         schedule_rows.extend(
             [
                 Paragraph(item["month"], table_body),
                 Paragraph(_money(item["amount"]), table_body),
-                Paragraph(f"{item['policyCount']} 张", table_body),
-                Paragraph("、".join(item["policyNumbers"]) or "—", table_tiny),
+                Paragraph(
+                    "<br/>".join(
+                        f"{entry.get('policy_number') or '保单待确认'} {_money(entry.get('amount'))}"
+                        for entry in item.get("lineItems") or []
+                    )
+                    or "、".join(item["policyNumbers"])
+                    or "明细待补充",
+                    table_tiny,
+                ),
+                Paragraph(
+                    "、".join(f"P{page}" for page in item.get("sourcePages") or [])
+                    or "人工补充",
+                    table_tiny,
+                ),
+                Paragraph(
+                    (
+                        "一致"
+                        if item.get("lineItemsComplete")
+                        and abs(float(item.get("difference") or 0)) <= 0.01
+                        else (
+                            f"差 {_money(item.get('difference'))}"
+                            if item.get("lineItemsComplete")
+                            else "待补充"
+                        )
+                    ),
+                    table_tiny,
+                ),
             ]
             for item in view["scheduleRows"]
         )
         schedule_table = Table(
             schedule_rows,
-            colWidths=[32 * mm, 36 * mm, 28 * mm, 76 * mm],
+            colWidths=[25 * mm, 30 * mm, 77 * mm, 20 * mm, 20 * mm],
             repeatRows=1,
         )
         schedule_table.setStyle(
@@ -690,6 +752,10 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
                 Paragraph(
                     "以下为原报告月度待交计划，便于安排现金流；实际扣费以保险公司通知为准。", tiny
                 ),
+                reconciliation_table,
+                Spacer(1, 2 * mm),
+                Paragraph(reconciliation_text, tiny),
+                Spacer(1, 3 * mm),
                 schedule_table,
                 Spacer(1, 8 * mm),
             ]
@@ -831,7 +897,15 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
         agent_parts.append(f"电话 {data['agent']['phone']}")
     if data["agent"].get("wechat"):
         agent_parts.append(f"微信 {data['agent']['wechat']}")
-    footer_text = [Paragraph(" · ".join(agent_parts), body), Paragraph(DISCLAIMER, tiny)]
+    release = data["release"]
+    release_line = f"系统版本 v{release['version']}"
+    if release.get("releasedAt"):
+        release_line += f" · 发布于 {str(release['releasedAt'])[:10]}"
+    footer_text = [
+        Paragraph(" · ".join(agent_parts), body),
+        Paragraph(DISCLAIMER, tiny),
+        Paragraph(release_line, tiny),
+    ]
     qr = _qr_bytes(data["agent"].get("qrDataUrl"))
     if qr:
         footer = Table(
@@ -858,7 +932,11 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
         canvas.saveState()
         canvas.setFont(font, 7)
         canvas.setFillColor(MUTED)
-        canvas.drawString(16 * mm, 9 * mm, f"快照 {data['snapshotId'] or '草稿'}")
+        canvas.drawString(
+            16 * mm,
+            9 * mm,
+            f"v{data['release']['version']} · 快照 {data['snapshotId'] or '草稿'}",
+        )
         canvas.drawRightString(A4[0] - 16 * mm, 9 * mm, f"第 {doc.page} 页")
         canvas.restoreState()
 
@@ -1390,8 +1468,39 @@ def render_long_png(review: Review, profile: AgentProfile | None) -> bytes:
             "未来缴费与家庭现金流",
             "同时展示未来一年和未来十年待交费；是否形成压力需结合收入与负债",
         )
-        schedule_columns = [220, 230, 180, content_width - 630]
-        headers = ["月份", "预计待交", "涉及保单", "保单号"]
+        reconciliation = summary.get("premium_reconciliation") or {}
+        metric_width = content_width // 3
+        for index, (label, value) in enumerate(
+            [
+                ("原报告概览", reconciliation.get("reported_total")),
+                ("逐月明细合计", reconciliation.get("schedule_total")),
+                ("两者差额", reconciliation.get("difference")),
+            ]
+        ):
+            x = margin + index * metric_width
+            draw.rounded_rectangle(
+                (x, y, x + metric_width - 12, y + 100),
+                radius=12,
+                fill="#F3F7FB",
+                outline="#CBD5E1",
+            )
+            draw.text((x + 18, y + 14), label, font=tiny_font, fill="#667085")
+            draw.text((x + 18, y + 50), _money(value), font=body_font, fill="#173A56")
+        selected_label = {
+            "reported": "正式采用原报告概览",
+            "schedule": "正式采用逐月明细合计",
+        }.get(reconciliation.get("selected_basis"), "缴费口径待人工确认")
+        note = reconciliation.get("confirmation_note")
+        cell_text(
+            (margin, y + 108, width - margin, y + 168),
+            selected_label + (f"；核对说明：{note}" if note else ""),
+            tiny_font,
+            "#5B3A46" if reconciliation.get("status") != "matched" else "#285F42",
+            2,
+        )
+        y += 182
+        schedule_columns = [160, 180, 230, content_width - 570]
+        headers = ["月份", "月度表金额", "来源页", "逐保单金额明细"]
         x = margin
         for header, col_width in zip(headers, schedule_columns, strict=True):
             draw.rectangle((x, y, x + col_width, y + 64), fill="#8B1E3F", outline="#FFFFFF")
@@ -1405,8 +1514,13 @@ def render_long_png(review: Review, profile: AgentProfile | None) -> bytes:
             values = [
                 item["month"],
                 _money(item["amount"]),
-                f"{item['policyCount']} 张",
-                "、".join(item["policyNumbers"]) or "—",
+                "、".join(f"P{page}" for page in item.get("sourcePages") or []) or "人工补充",
+                "\n".join(
+                    f"{entry.get('policy_number') or '保单待确认'}  {_money(entry.get('amount'))}"
+                    for entry in item.get("lineItems") or []
+                )
+                or "、".join(item["policyNumbers"])
+                or "明细待补充",
             ]
             x = margin
             for value, col_width in zip(values, schedule_columns, strict=True):
@@ -1416,7 +1530,7 @@ def render_long_png(review: Review, profile: AgentProfile | None) -> bytes:
                     value,
                     small_font,
                     "#344054",
-                    2,
+                    3,
                     "center",
                 )
                 x += col_width
@@ -1563,6 +1677,10 @@ def render_long_png(review: Review, profile: AgentProfile | None) -> bytes:
     disclaimer_lines = _wrap_pixels(draw, DISCLAIMER, tiny_font, 1040, 2)
     for index, line in enumerate(disclaimer_lines):
         draw.text((margin, y + 174 + index * 24), line, font=tiny_font, fill="#C8D5DF")
+    release_text = f"系统版本 v{data['release']['version']}"
+    if data["release"].get("releasedAt"):
+        release_text += f" · 发布于 {str(data['release']['releasedAt'])[:10]}"
+    draw.text((width - margin - 470, y + 205), release_text, font=tiny_font, fill="#C8D5DF")
     qr = _qr_bytes(agent.get("qrDataUrl"))
     if qr:
         with Image.open(io.BytesIO(qr)) as qr_source:
@@ -1591,7 +1709,7 @@ def render_encrypted_html(review: Review, profile: AgentProfile | None, password
         "iterations": 200_000,
     }
     html = """<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'"><title>加密保单检视报告</title><style>
-    :root{font-family:system-ui,"Microsoft YaHei","PingFang SC",sans-serif;color:#26364a;background:#f4f6f9}*{box-sizing:border-box}body{margin:0}main{max-width:1180px;margin:auto;padding:26px}.hero{background:linear-gradient(135deg,#173a56,#244b70);color:white;border-radius:22px;padding:38px 42px;box-shadow:0 16px 36px #173a5626}.hero small{color:#e5c27a;letter-spacing:.15em}.hero h1{font-size:42px;margin:12px 0}.hero p{color:#d8e4ec}.unlock{max-width:720px;margin:8vh auto}.unlock form{display:flex;gap:10px;margin-top:22px}.unlock input{flex:1;padding:13px;border:1px solid #cbd5e1;border-radius:9px}.unlock button{padding:13px 22px;border:0;border-radius:9px;background:#b88a36;color:white;font-weight:700}.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:18px 0}.metric,.card{background:white;border:1px solid #d8e0e9;border-radius:14px;padding:17px}.metric b{display:block;font-size:22px;margin-top:7px;color:#173a56}.muted,.note{font-size:12px;color:#667085}.section-head{margin:28px 0 12px;padding:15px 18px;background:white;border:1px solid #d8e0e9;border-left:7px solid #8b1e3f;border-radius:12px}.section-head h2{margin:0;color:#1f3553}.section-head p{margin:5px 0 0;color:#667085;font-size:13px}.category-grid,.coverage-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.category{border-top:5px solid var(--accent)}.category b{font-size:18px}.category strong{display:block;margin:8px 0;color:#8b1e3f}.coverage{background:#eef4f8}.coverage b{display:block;color:#52677a}.coverage strong{display:block;margin-top:8px;color:#173a56;font-size:18px}.table-wrap{overflow:auto;border:1px solid #d8e0e9;border-radius:12px;background:white;margin-bottom:16px}table{width:100%;border-collapse:collapse;min-width:780px}th{background:#244b70;color:white;padding:11px 9px;font-size:12px;white-space:nowrap;text-align:center}td{padding:10px 9px;border-bottom:1px solid #e5eaf0;font-size:12px;vertical-align:middle;text-align:center}tbody tr:nth-child(even){background:#f8fafc}.num{text-align:center;white-space:nowrap}.center{text-align:center}.issues{background:#fff5df;border:1px solid #e3bd75;border-radius:13px;padding:14px 20px}.issues li{margin:8px 0;color:#6c542e}.insight-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.insight{border-left:5px solid #2878b5}.insight.attention{border-left-color:#c83b4d}.insight.pending{border-left-color:#d9962f}.insight.good{border-left-color:#2b8a57}.insight strong{display:block;margin:7px 0;color:#1f3553}.highlights{background:#eff9f2;border:1px solid #b9dcc6;border-radius:13px;padding:13px 20px;color:#285f42}.primary{background:#fff4f4;border:1px solid #d8aab3;border-left:7px solid #8b1e3f;border-radius:13px;padding:15px 18px;margin-bottom:14px}.ai-summary{background:#f7f3fc;border:1px solid #d9cce8;border-radius:13px;padding:17px;color:#4b376c;overflow-wrap:anywhere}.ai-claims{display:grid;gap:10px}.ai-claim{min-width:0;overflow:hidden;background:white;border:1px solid #d9cce8;border-left:6px solid #5b3f8c;border-radius:12px;padding:15px}.ai-claim b{display:block;color:#5b3f8c}.ai-claim b,.ai-claim p{overflow-wrap:anywhere;word-break:break-word}.group{margin:14px 0}.group summary{cursor:pointer;padding:14px 17px;border-radius:12px 12px 0 0;background:var(--accent);color:white;font-weight:700}.group .table-wrap{border-radius:0 0 12px 12px}.detail-table{min-width:1120px}.detail-table th{background:#334155}.detail-table td:nth-last-child(-n+2){text-align:center;white-space:nowrap}footer{display:flex;align-items:center;gap:20px;margin:30px 0 8px;padding:24px;background:#173a56;color:white;border-radius:16px}footer p{max-width:850px;color:#c8d5df;font-size:12px}footer img{width:118px;height:118px;margin-left:auto;background:white;padding:6px;border-radius:10px}@media(max-width:760px){main{padding:12px}.hero{padding:28px 22px}.hero h1{font-size:31px}.metrics{grid-template-columns:repeat(2,1fr)}.category-grid,.coverage-grid,.insight-grid{grid-template-columns:repeat(2,1fr)}.unlock form{display:block}.unlock button{width:100%;margin-top:10px}}@media print{main{max-width:none;padding:0}.hero{box-shadow:none}.group{break-inside:avoid}details:not([open])>*:not(summary){display:block}}
+    :root{font-family:system-ui,"Microsoft YaHei","PingFang SC",sans-serif;color:#26364a;background:#f4f6f9}*{box-sizing:border-box}body{margin:0}main{max-width:1180px;margin:auto;padding:26px}.hero{background:linear-gradient(135deg,#173a56,#244b70);color:white;border-radius:22px;padding:38px 42px;box-shadow:0 16px 36px #173a5626}.hero small{color:#e5c27a;letter-spacing:.15em}.hero h1{font-size:42px;margin:12px 0}.hero p{color:#d8e4ec}.unlock{max-width:720px;margin:8vh auto}.unlock form{display:flex;gap:10px;margin-top:22px}.unlock input{flex:1;padding:13px;border:1px solid #cbd5e1;border-radius:9px}.unlock button{padding:13px 22px;border:0;border-radius:9px;background:#8b1e3f;color:white;font-weight:700}.metrics{display:grid;grid-template-columns:repeat(5,1fr);gap:12px;margin:18px 0}.metric,.card{background:white;border:1px solid #d8e0e9;border-radius:14px;padding:17px}.metric b{display:block;font-size:22px;margin-top:7px;color:#173a56}.muted,.note{font-size:12px;color:#667085}.section-head{margin:28px 0 12px;padding:15px 18px;background:white;border:1px solid #d8e0e9;border-left:7px solid #8b1e3f;border-radius:12px}.section-head h2{margin:0;color:#1f3553}.section-head p{margin:5px 0 0;color:#667085;font-size:13px}.category-grid,.coverage-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}.category{border-top:5px solid var(--accent)}.category b{font-size:18px}.category strong{display:block;margin:8px 0;color:#8b1e3f}.coverage{background:#eef4f8}.coverage b{display:block;color:#52677a}.coverage strong{display:block;margin-top:8px;color:#173a56;font-size:18px}.table-wrap{overflow:auto;border:1px solid #d8e0e9;border-radius:12px;background:white;margin-bottom:16px}table{width:100%;border-collapse:collapse;min-width:780px}th{background:#244b70;color:white;padding:11px 9px;font-size:12px;white-space:nowrap;text-align:center}td{padding:10px 9px;border-bottom:1px solid #e5eaf0;font-size:12px;vertical-align:middle;text-align:center}tbody tr:nth-child(even){background:#f8fafc}.num{text-align:center;white-space:nowrap}.center{text-align:center}.issues{background:#fff5df;border:1px solid #e3bd75;border-radius:13px;padding:14px 20px}.issues li{margin:8px 0;color:#6c542e}.insight-grid{display:grid;grid-template-columns:repeat(2,1fr);gap:10px}.insight{border-left:5px solid #2878b5}.insight.attention{border-left-color:#c83b4d}.insight.pending{border-left-color:#d9962f}.insight.good{border-left-color:#2b8a57}.insight strong{display:block;margin:7px 0;color:#1f3553}.highlights{background:#eff9f2;border:1px solid #b9dcc6;border-radius:13px;padding:13px 20px;color:#285f42}.primary{background:#fff4f4;border:1px solid #d8aab3;border-left:7px solid #8b1e3f;border-radius:13px;padding:15px 18px;margin-bottom:14px}.reconciliation{margin:12px 0;padding:14px 18px;border:1px solid #d8e0e9;border-left:7px solid #8b1e3f;border-radius:12px;background:#f3f7fb}.ai-summary{background:#f7f3fc;border:1px solid #d9cce8;border-radius:13px;padding:17px;color:#4b376c;overflow-wrap:anywhere}.ai-claims{display:grid;gap:10px}.ai-claim{min-width:0;overflow:hidden;background:white;border:1px solid #d9cce8;border-left:6px solid #5b3f8c;border-radius:12px;padding:15px}.ai-claim b{display:block;color:#5b3f8c}.ai-claim b,.ai-claim p{overflow-wrap:anywhere;word-break:break-word}.group{margin:14px 0}.group summary{cursor:pointer;padding:14px 17px;border-radius:12px 12px 0 0;background:var(--accent);color:white;font-weight:700}.group .table-wrap{border-radius:0 0 12px 12px}.detail-table{min-width:1120px}.detail-table th{background:#334155}.detail-table td:nth-last-child(-n+2){text-align:center;white-space:nowrap}footer{display:flex;align-items:center;gap:20px;margin:30px 0 8px;padding:24px;background:#173a56;color:white;border-radius:16px}footer p{max-width:850px;color:#c8d5df;font-size:12px}footer img{width:118px;height:118px;margin-left:auto;background:white;padding:6px;border-radius:10px}@media(max-width:760px){main{padding:12px}.hero{padding:28px 22px}.hero h1{font-size:31px}.metrics{grid-template-columns:repeat(2,1fr)}.category-grid,.coverage-grid,.insight-grid{grid-template-columns:repeat(2,1fr)}.unlock form{display:block}.unlock button{width:100%;margin-top:10px}}@media print{main{max-width:none;padding:0}.hero{box-shadow:none}.group{break-inside:avoid}details:not([open])>*:not(summary){display:block}}
     </style></head><body><main id="app"><section class="hero unlock"><small>ENCRYPTED POLICY REVIEW</small><h1>报告已加密</h1><p>请输入导出时设置的密码。解密只在当前浏览器本地完成，不会上传密码。</p><form id="unlock"><input id="password" type="password" minlength="6" required autocomplete="current-password" placeholder="至少 6 位密码"><button>打开报告</button></form><p id="error"></p></section></main><script>
     const payload=__PAYLOAD__;const dec=b64=>Uint8Array.from(atob(b64),c=>c.charCodeAt(0));const text=v=>String(v??"");const money=v=>'¥'+Number(v||0).toLocaleString('zh-CN',{maximumFractionDigits:2});
     function node(tag,cls,value){const n=document.createElement(tag);if(cls)n.className=cls;if(value!==undefined)n.textContent=text(value);return n}function section(title,note){const h=node('section','section-head');h.append(node('h2','',title),node('p','',note));return h}function table(headers,rows,cls=''){const wrap=node('div','table-wrap');const t=node('table',cls);const thead=node('thead',''),tr=node('tr','');headers.forEach(h=>tr.append(node('th','',h)));thead.append(tr);const tbody=node('tbody','');rows.forEach(row=>{const r=node('tr','');row.forEach((value,i)=>r.append(node('td',i>=row.length-2?'num':'',value)));tbody.append(r)});t.append(thead,tbody);wrap.append(t);return wrap}
@@ -1603,9 +1721,9 @@ def render_encrypted_html(review: Review, profile: AgentProfile | None, password
     app.append(section('四、家庭保险资产配置推荐','按功能分层的检视框架，不推荐具体产品或个性化保额'));app.append(table(['配置功能','本次资料证据','下一步核对'],d.view.allocationCards.map(i=>[i.account+' · '+i.label,i.evidence,i.reviewFocus])));
     app.append(section('五、家庭成员 × 险种矩阵','明确金额、已有待确认和本次资料未见分开呈现，同时扫描主险与附加险'));const keys=d.view.matrixCategoryKeys;app.append(table(['家庭成员',...keys.map(k=>d.view.matrixCategoryLabels[k])],d.view.members.map(m=>[m.name+'（'+m.policyCount+'张）',...keys.map(k=>m.coverage[k].label)])));
     app.append(section('六、家庭保障状况梳理',d.view.insights.method+'；不使用总分'));if(d.view.insights.primaryConcern){const p=node('div','primary');p.append(node('b','',d.view.insights.primaryConcern.priority+' 首要关注 · '+d.view.insights.primaryConcern.member),node('p','',d.view.insights.primaryConcern.text));app.append(p)}const ig=node('div','insight-grid');d.view.insights.checklist.forEach(i=>{const c=node('div','card insight '+i.status);c.append(node('b','',i.title),node('strong','',i.finding),node('span','muted',i.basis));ig.append(c)});app.append(ig);const hi=node('ul','highlights');d.view.insights.highlights.forEach(i=>hi.append(node('li','',i)));app.append(section('家庭保障亮点','仅展示有字段依据的积极事实'),hi);const ar=[];d.view.insights.memberAttention.forEach(m=>m.items.forEach(i=>ar.push([m.name,i.priority,i.text])));app.append(section('保障优化建议',d.view.insights.disclaimer),table(['家庭成员','级别','待核对与关注事项'],ar));const rate=d.view.rateContext;app.append(section('七、'+rate.title,rate.subtitle),table(['账户','主要作用','边界'],rate.accounts.map(i=>[i.label,i.purpose,i.boundary])));const rateNotes=node('ul','issues');rate.observations.forEach(i=>rateNotes.append(node('li','',i)));rateNotes.append(node('li','',rate.disclaimer));app.append(rateNotes);let sectionNo=8;if(d.aiAnalysis){const a=d.aiAnalysis,answer=a.draft;app.append(section(sectionNo+'、AI 深度解读（已人工确认）','内容已由'+(a.approved_by||'保险顾问')+'人工确认'));app.append(node('p','ai-summary',answer.summary));const labels={info:'提示',attention:'需关注',important:'重要'};const claims=node('div','ai-claims');answer.claims.forEach(c=>{const item=node('article','ai-claim');item.append(node('b','',(labels[c.severity]||'提示')+' · '+c.title),node('p','',c.content));if(c.uncertainty)item.append(node('p','note','待确认：'+c.uncertainty));claims.append(item)});app.append(claims,node('p','note',answer.disclaimer));sectionNo++}
-    if(d.view.scheduleRows.length){app.append(section(sectionNo+'、未来缴费与家庭现金流','未来一年 '+money(d.summary.next_year_premium)+'；未来十年 '+money(d.summary.future_ten_year_premium)+'；未来全部 '+money(d.summary.future_total_premium)));app.append(table(['月份','预计待交','涉及保单','保单号'],d.view.scheduleRows.map(s=>[s.month,money(s.amount),s.policyCount+' 张',s.policyNumbers.join('、')||'—'])));if(d.view.annualRows.length)app.append(table(['年度','预计待交'],d.view.annualRows.map(s=>[s.year,money(s.amount)])));sectionNo++}
+    if(d.view.scheduleRows.length){const r=d.summary.premium_reconciliation||{};app.append(section(sectionNo+'、未来缴费与家庭现金流','未来一年 '+money(d.summary.next_year_premium)+'；未来十年 '+money(d.summary.future_ten_year_premium)+'；未来全部 '+money(d.summary.future_total_premium)));const rc=node('div','reconciliation');rc.append(node('b','',`原报告概览 ${money(r.reported_total)} · 逐月合计 ${money(r.schedule_total)} · 差额 ${money(r.difference)}`),node('p','note',(r.selected_basis==='reported'?'正式采用原报告概览':r.selected_basis==='schedule'?'正式采用逐月明细合计':'缴费口径待人工确认')+(r.confirmation_note?'；'+r.confirmation_note:'')));app.append(rc);app.append(table(['月份','月度表金额','来源页','逐保单金额明细'],d.view.scheduleRows.map(s=>[s.month,money(s.amount),(s.sourcePages||[]).map(p=>'P'+p).join('、')||'人工补充',(s.lineItems||[]).map(i=>(i.policy_number||'保单待确认')+' '+money(i.amount)).join('；')||s.policyNumbers.join('、')||'明细待补充'])));if(d.view.annualRows.length)app.append(table(['年度','预计待交'],d.view.annualRows.map(s=>[s.year,money(s.amount)])));sectionNo++}
     if(d.issues.length){app.append(section('人工核对与数据提示','以下内容在正式使用前仍需结合保险合同核对'));const issues=node('ul','issues');d.issues.forEach(i=>issues.append(node('li','',i.message||'待核对')));app.append(issues)}
     app.append(section(sectionNo+'、分类保单明细表','保留 Excel 式字段对照，可按险种快速查找每张保单'));d.view.categories.forEach(c=>{const details=node('details','group');details.open=true;details.style.setProperty('--accent',c.color);details.append(node('summary','',c.label+'（共 '+c.count+' 张）'));details.append(table(['被保人','投保人','保单号','产品名称','保险公司','生效日期','满期日期','交费频率','交费期间','累计已交','现金价值'],c.policies.map(p=>[p.insured||'待确认',p.applicant||'待确认',p.policy_number||'—',p.product_name||'产品名称待确认',p.insurer||'待确认',p.effective_date||'待确认',p.expiry_date||'待确认',p.payment_frequency||'待确认',p.payment_period||'待确认',money(p.total_paid),money(p.cash_value)]),'detail-table'));app.append(details)});
-    const f=node('footer','');const info=node('div','');info.append(node('b','',d.agent.displayName),node('p','',[d.agent.phone,d.agent.wechat].filter(Boolean).join(' · ')||'专属服务信息待完善'),node('p','',d.disclaimer));f.append(info);if(d.agent.qrDataUrl&&d.agent.qrDataUrl.startsWith('data:image/')){const img=node('img','');img.alt='营销员微信二维码';img.src=d.agent.qrDataUrl;f.append(img)}app.append(f)}
+    const f=node('footer','');const info=node('div','');info.append(node('b','',d.agent.displayName),node('p','',[d.agent.phone,d.agent.wechat].filter(Boolean).join(' · ')||'专属服务信息待完善'),node('p','',d.disclaimer),node('p','',`系统版本 v${d.release.version}${d.release.releasedAt?' · 发布于 '+d.release.releasedAt.slice(0,10):''}`));f.append(info);if(d.agent.qrDataUrl&&d.agent.qrDataUrl.startsWith('data:image/')){const img=node('img','');img.alt='营销员微信二维码';img.src=d.agent.qrDataUrl;f.append(img)}app.append(f)}
     </script></body></html>""".replace("__PAYLOAD__", json.dumps(payload, separators=(",", ":")))
     return html.encode("utf-8")

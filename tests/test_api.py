@@ -7,13 +7,96 @@ from pathlib import Path
 
 import pytest
 from app.config import get_settings
+from app.db import SessionLocal
 from app.main import app
+from app.models import Customer, Review
 from fastapi.testclient import TestClient
 from PIL import Image
 from pypdf import PdfReader
 
 SAMPLE_PATH = Path(os.getenv("POLICY_REVIEW_SAMPLE_PDF", "__private_sample_not_configured__"))
 SAMPLE_PASSWORD = os.getenv("POLICY_REVIEW_SAMPLE_PASSWORD")
+
+
+def test_application_meta_is_public_and_no_store() -> None:
+    with TestClient(app) as client:
+        response = client.get("/api/v1/meta")
+
+    assert response.status_code == 200
+    assert response.json()["version"] == app.version
+    assert set(response.json()) == {"version", "releasedAt", "deployedAt"}
+    assert response.headers["cache-control"] == "no-store, private"
+
+
+def test_schema_v2_confirmation_requires_premium_basis() -> None:
+    with TestClient(app) as client:
+        with SessionLocal() as db:
+            customer = Customer(name="Premium reconciliation test")
+            db.add(customer)
+            db.flush()
+            review = Review(
+                customer_id=customer.id,
+                schema_version=2,
+                summary_json={
+                    "next_year_premium": 53304.30,
+                    "reported_next_year_premium": 53304.30,
+                    "premium_reconciliation": {
+                        "reported_total": 53304.30,
+                        "schedule_total": 51504.30,
+                        "difference": 1800.00,
+                        "status": "source_inconsistent",
+                        "selected_basis": None,
+                        "requires_confirmation": True,
+                    },
+                },
+                policies_json=[],
+                schedules_json=[{"month": "2026年7月", "amount": 51504.30}],
+                issues_json=[],
+            )
+            db.add(review)
+            db.commit()
+            review_id = review.id
+
+        blocked = client.post(
+            f"/api/v1/reviews/{review_id}/confirm",
+            headers={"If-Match": "1"},
+        )
+        assert blocked.status_code == 409
+
+        current = client.get(f"/api/v1/reviews/{review_id}").json()
+        missing_note = client.patch(
+            f"/api/v1/reviews/{review_id}/draft",
+            json={
+                "schema_version": 2,
+                "revision": current["revision"],
+                "premium_reconciliation": {
+                    "selected_basis": "reported",
+                    "confirmation_note": "   ",
+                },
+            },
+        )
+        assert missing_note.status_code == 422
+
+        reconciled = client.patch(
+            f"/api/v1/reviews/{review_id}/draft",
+            json={
+                "schema_version": 2,
+                "revision": current["revision"],
+                "premium_reconciliation": {
+                    "selected_basis": "reported",
+                    "confirmation_note": "Operator verified the source overview.",
+                },
+            },
+        )
+        assert reconciled.status_code == 200, reconciled.text
+        resolved = reconciled.json()
+        assert resolved["summary"]["premium_reconciliation"]["requires_confirmation"] is False
+
+        confirmed = client.post(
+            f"/api/v1/reviews/{review_id}/confirm",
+            headers={"If-Match": str(resolved["revision"])},
+        )
+        assert confirmed.status_code == 200, confirmed.text
 
 
 @pytest.mark.skipif(
@@ -60,6 +143,21 @@ def test_upload_unlock_review_and_confirm() -> None:
         assert patched.status_code == 200
         assert patched.json()["customer_name"] == "测试客户"
         current = patched.json()
+        reconciliation = current["summary"].get("premium_reconciliation") or {}
+        if reconciliation.get("requires_confirmation"):
+            reconciled = client.patch(
+                f"/api/v1/reviews/{review['id']}/draft",
+                json={
+                    "schema_version": current["schema_version"],
+                    "revision": current["revision"],
+                    "premium_reconciliation": {
+                        "selected_basis": "reported",
+                        "confirmation_note": "私密回归测试确认采用原报告概览。",
+                    },
+                },
+            )
+            assert reconciled.status_code == 200, reconciled.text
+            current = reconciled.json()
         for index, issue in enumerate(current["issues"]):
             if issue.get("severity") != "info":
                 resolved = client.post(
