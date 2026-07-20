@@ -28,6 +28,7 @@ def utcnow() -> datetime:
 
 
 LEGACY_ADMIN_ID = "00000000-0000-4000-8000-000000000001"
+DELETED_USERNAME_PREFIX = "deleted-"
 
 
 class UserAccount(Base):

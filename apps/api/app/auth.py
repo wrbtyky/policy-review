@@ -24,6 +24,7 @@ from .schemas import LoginRequest
 COOKIE_NAME = "policy_review_session"
 LEGACY_ADMIN_ID = "00000000-0000-4000-8000-000000000001"
 PASSWORD_HASHER = PasswordHasher()
+MIGRATED_ADMIN_PASSWORD_PLACEHOLDER = "pending-api-bootstrap"
 
 
 @dataclass(frozen=True)
@@ -97,7 +98,13 @@ def ensure_admin_account(db: Session, settings: Settings) -> UserAccount:
         account.role = "admin"
         account.is_active = True
         account.hermes_connector_key = "default"
-        if not verify_password(settings.admin_password, account.password_hash):
+        if account.password_hash == MIGRATED_ADMIN_PASSWORD_PLACEHOLDER:
+            # The 0004 migration creates this placeholder solely so the API can
+            # replace it with the environment password at first startup. Keep
+            # session_version=1 so still-valid v0.6.2 administrator cookies
+            # remain compatible during the controlled upgrade window.
+            account.password_hash = hash_password(settings.admin_password)
+        elif not verify_password(settings.admin_password, account.password_hash):
             account.password_hash = hash_password(settings.admin_password)
             account.session_version += 1
     db.add(account)

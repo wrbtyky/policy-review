@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import secrets
 from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import and_, or_
@@ -9,6 +10,7 @@ from sqlalchemy.orm import Session
 from .config import Settings
 from .integrations import IntegrationUnavailable, get_connector
 from .models import (
+    DELETED_USERNAME_PREFIX,
     AccountInvitation,
     AgentProfile,
     AIAccessGrant,
@@ -163,8 +165,10 @@ def finalize_deleted_accounts(db: Session) -> int:
         db.query(AuditEvent).filter(
             or_(AuditEvent.account_id == account.id, AuditEvent.actor == old_username)
         ).delete(synchronize_session=False)
-        # username is VARCHAR(40): "deleted-" plus the UUID's 32 hex digits.
-        account.username = f"deleted-{account.id.replace('-', '')[:32]}"
+        # username is VARCHAR(40): a reserved prefix plus 128 random bits. The
+        # value is intentionally not derived from the public account ID, so a
+        # pre-existing account cannot reserve the final tombstone username.
+        account.username = f"{DELETED_USERNAME_PREFIX}{secrets.token_hex(16)}"
         account.display_name = "已删除账号"
         account.password_hash = "deleted"
         account.recovery_key_hash = None

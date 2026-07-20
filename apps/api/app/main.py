@@ -68,6 +68,7 @@ from .integrations import (
 )
 from .model_gateway import ModelGatewayError
 from .models import (
+    DELETED_USERNAME_PREFIX,
     LEGACY_ADMIN_ID,
     AccountInvitation,
     AgentProfile,
@@ -363,6 +364,8 @@ def auth_register(
     config: Settings = Depends(get_settings),
 ):
     username = normalize_username(payload.username)
+    if username.startswith(DELETED_USERNAME_PREFIX):
+        raise HTTPException(status_code=400, detail="该账号名前缀由系统保留")
     recovery_key = secrets.token_urlsafe(32)
     invitation = db.query(AccountInvitation).filter_by(
         code_hash=_code_hash(payload.invitation_code)
@@ -838,7 +841,8 @@ def activate_ai_license(
 ):
     if not config.ai_enabled or not config.ai_license_secret:
         raise HTTPException(status_code=503, detail="AI 解读服务尚未配置")
-    if not hmac.compare_digest(actor, config.admin_username) or not hmac.compare_digest(
+    configured_admin = normalize_username(config.admin_username)
+    if not hmac.compare_digest(actor, configured_admin) or not hmac.compare_digest(
         payload.current_password, config.admin_password
     ):
         raise HTTPException(status_code=401, detail="当前登录密码错误")
@@ -846,7 +850,9 @@ def activate_ai_license(
         claims = verify_license_key(payload.license_key, config.ai_license_secret)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if claims.username and not hmac.compare_digest(claims.username, actor):
+    if claims.username and not hmac.compare_digest(
+        normalize_username(claims.username), actor
+    ):
         raise HTTPException(status_code=403, detail="该授权 Key 不属于当前登录账号")
     entitlements = sorted(set(claims.entitlements) & config.ai_entitlements)
     if not entitlements:

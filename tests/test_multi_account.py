@@ -13,7 +13,14 @@ from app.db import SessionLocal, create_schema
 from app.deletions import finalize_deleted_accounts, process_pending_deletions
 from app.integrations import IntegrationUnavailable, get_connector
 from app.main import app
-from app.models import AccountInvitation, Customer, Review, ReviewJob, UserAccount
+from app.models import (
+    DELETED_USERNAME_PREFIX,
+    AccountInvitation,
+    Customer,
+    Review,
+    ReviewJob,
+    UserAccount,
+)
 from fastapi.testclient import TestClient
 
 ADMIN_LOGIN_VALUE = "admin-password-for-multi-account-tests"
@@ -146,6 +153,25 @@ def _seed_review(account_id: str, name: str, *, root: Path) -> tuple[str, str, s
 def test_invites_are_one_time_hashed_expiring_revocable_and_atomic(account_api) -> None:
     _, admin = account_api
     token = uuid4().hex[:8]
+    reserved_invite = admin.post(
+        "/api/v1/admin/invitations",
+        json={"label": "保留账号名前缀", "expires_in_days": 7},
+    ).json()["invitationCode"]
+    reserved = TestClient(app)
+    try:
+        rejected = reserved.post(
+            "/api/v1/auth/register",
+            json={
+                "invitation_code": reserved_invite,
+                "username": f"{DELETED_USERNAME_PREFIX}{uuid4().hex}",
+                "display_name": "不允许注册",
+                "password": "tester-password-at-least-12",
+            },
+        )
+        assert rejected.status_code == 400
+        assert "系统保留" in rejected.json()["detail"]
+    finally:
+        reserved.close()
     invited = admin.post(
         "/api/v1/admin/invitations",
         json={"label": "并发邀请", "expires_in_days": 7},
@@ -410,6 +436,18 @@ def test_password_change_reset_disable_and_account_deletion_revoke_sessions(
         assert deleted.status_code == 202, deleted.text
         assert reset_client.get("/api/v1/reviews").status_code == 401
         with SessionLocal() as db:
+            predictable_tombstone = (
+                f"{DELETED_USERNAME_PREFIX}{account['id'].replace('-', '')[:32]}"
+            )
+            collision = UserAccount(
+                username=predictable_tombstone,
+                display_name="旧版占位冲突模拟",
+                password_hash="not-a-login-capable-hash",
+                role="tester",
+                is_active=False,
+            )
+            db.add(collision)
+            db.commit()
             process_pending_deletions(db, replace(settings, integration_enabled=False))
             assert finalize_deleted_accounts(db) == 1
             assert db.get(Customer, customer_id) is None
@@ -419,8 +457,11 @@ def test_password_change_reset_disable_and_account_deletion_revoke_sessions(
             assert scrubbed.display_name == "已删除账号"
             assert scrubbed.username.startswith("deleted-")
             assert len(scrubbed.username) == 40
+            assert scrubbed.username != predictable_tombstone
             assert scrubbed.recovery_key_hash is None
             assert scrubbed.hermes_connector_key is None
+            db.delete(collision)
+            db.commit()
     finally:
         tester.close()
 
