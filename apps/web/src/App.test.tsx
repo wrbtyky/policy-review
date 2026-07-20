@@ -165,7 +165,7 @@ describe("App", () => {
     expect(screen.queryByText("AI 深度解读")).not.toBeInTheDocument();
     expect(requests.some(({path}) => path.endsWith("/integrations/reviews/review-1/link"))).toBe(true);
 
-    fireEvent.click(screen.getByRole("button", {name: /查找 Hermes 客户/}));
+    fireEvent.click(await screen.findByRole("button", {name: /查找 Hermes 客户/}));
     await waitFor(() => expect(
       requests.some(({path}) => path.endsWith("/api/v1/integrations/customer-candidates")),
     ).toBe(true));
