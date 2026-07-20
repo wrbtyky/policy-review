@@ -858,8 +858,12 @@ def activate_ai_license(
     if not entitlements:
         raise HTTPException(status_code=403, detail="该授权 Key 不包含 AI 解读权限")
     existing = db.query(AIAccessGrant).filter_by(license_id=claims.license_id).one_or_none()
-    if existing and existing.username != actor:
+    if existing and not hmac.compare_digest(normalize_username(existing.username), actor):
         raise HTTPException(status_code=409, detail="该授权 Key 已绑定其他账号")
+    if existing:
+        # v0.6.2 stored the configured administrator username verbatim.
+        # Canonicalize the owner once the same license is used after upgrade.
+        existing.username = actor
     grant = existing or AIAccessGrant(
         license_id=claims.license_id,
         key_fingerprint=fingerprint(payload.license_key),

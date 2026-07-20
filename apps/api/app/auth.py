@@ -186,8 +186,9 @@ def require_principal(
     if not payload:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录")
     account_id = str(payload.get("uid") or "")
+    legacy_subject = normalize_username(str(payload.get("sub") or ""))
     if not account_id and hmac.compare_digest(
-        str(payload.get("sub") or ""), normalize_username(settings.admin_username)
+        legacy_subject, normalize_username(settings.admin_username)
     ):
         # Accept a v0.6.2 administrator cookie only during the upgrade window.
         account_id = LEGACY_ADMIN_ID

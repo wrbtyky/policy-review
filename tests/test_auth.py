@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pyotp
 import pytest
-from app.ai_license import issue_license_key
+from app.ai_license import fingerprint, issue_license_key, verify_license_key
 from app.auth import (
     MIGRATED_ADMIN_PASSWORD_PLACEHOLDER,
     _sign,
@@ -16,7 +16,7 @@ from app.auth import (
 from app.config import get_settings
 from app.db import SessionLocal, create_schema
 from app.main import _login_failures, app
-from app.models import LEGACY_ADMIN_ID, UserAccount
+from app.models import LEGACY_ADMIN_ID, AIAccessGrant, UserAccount
 from app.schemas import LoginRequest
 from fastapi import HTTPException, Response
 from fastapi.testclient import TestClient
@@ -123,7 +123,7 @@ def test_login_rate_limit_blocks_repeated_password_guessing() -> None:
 
 
 def test_legacy_admin_cookie_is_revoked_after_session_version_changes() -> None:
-    settings = auth_settings()
+    settings = replace(auth_settings(), admin_username="Mixed-Advisor")
     create_schema()
     request = Request(
         {
@@ -171,9 +171,24 @@ def test_ai_activation_normalizes_admin_and_license_usernames() -> None:
         hermes_model_gateway_url="http://hermes-model-gateway.invalid",
         hermes_service_token="model-service-token-that-is-long-enough-1234",
     )
+    license_key = issue_license_key(
+        license_secret,
+        username="MIXED-ADVISOR",
+    )
+    claims = verify_license_key(license_key, license_secret)
     create_schema()
     with SessionLocal() as db:
         ensure_admin_account(db, settings)
+        db.add(
+            AIAccessGrant(
+                license_id=claims.license_id,
+                key_fingerprint=fingerprint(license_key),
+                username="Mixed-Advisor",
+                entitlements_json=list(claims.entitlements),
+                expires_at=claims.expires_at,
+            )
+        )
+        db.commit()
     app.dependency_overrides[get_settings] = lambda: settings
     client = TestClient(app)
     try:
@@ -182,16 +197,18 @@ def test_ai_activation_normalizes_admin_and_license_usernames() -> None:
             json={"username": "mixed-advisor", "password": password},
         )
         assert logged_in.status_code == 200, logged_in.text
-        license_key = issue_license_key(
-            license_secret,
-            username="MIXED-ADVISOR",
-        )
+        status_response = client.get("/api/v1/ai/status")
+        assert status_response.status_code == 200, status_response.text
+        assert status_response.json()["authorized"] is True
         activated = client.post(
             "/api/v1/ai/activate",
             json={"license_key": license_key, "current_password": password},
         )
         assert activated.status_code == 200, activated.text
         assert activated.json()["username"] == "mixed-advisor"
+        with SessionLocal() as db:
+            stored = db.query(AIAccessGrant).filter_by(license_id=claims.license_id).one()
+            assert stored.username == "mixed-advisor"
     finally:
         client.close()
         app.dependency_overrides.pop(get_settings, None)

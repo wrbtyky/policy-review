@@ -6,6 +6,7 @@ from typing import Any
 
 from sqlalchemy.orm import Session
 
+from .auth import normalize_username
 from .config import Settings
 from .model_gateway import HermesModelGateway
 from .models import AIAccessGrant, AIMessage, AISession, Review
@@ -22,13 +23,18 @@ def active_grant(
     if not settings.ai_enabled or capability not in settings.ai_entitlements:
         return None
     now = datetime.now(UTC)
+    normalized_username = normalize_username(username)
     grants = (
         db.query(AIAccessGrant)
-        .filter_by(username=username, revoked_at=None)
+        .filter_by(revoked_at=None)
         .order_by(AIAccessGrant.activated_at.desc())
         .all()
     )
     for grant in grants:
+        # v0.6.2 stored the configured administrator username verbatim. Keep
+        # those grants usable after v0.6.3 normalizes account usernames.
+        if normalize_username(grant.username) != normalized_username:
+            continue
         expires_at = grant.expires_at
         if expires_at.tzinfo is None:
             expires_at = expires_at.replace(tzinfo=UTC)
