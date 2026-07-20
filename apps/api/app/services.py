@@ -32,6 +32,34 @@ class AccountUnavailableError(RuntimeError):
     """The job owner was disabled or entered deletion while parsing."""
 
 
+def external_review_ids_requiring_withdrawal(
+    reviews: list[Review], attempts: list[SyncAttempt]
+) -> set[str]:
+    """Return external copies that have not already been withdrawn.
+
+    ``Review.external_review_id`` is retained as audit history after a successful
+    withdrawal.  A withdrawn ``SyncAttempt`` is therefore authoritative and must
+    suppress that stale review-level fallback during customer/account deletion.
+    """
+
+    withdrawn_ids = {
+        attempt.external_review_id
+        for attempt in attempts
+        if attempt.external_review_id and attempt.status == "withdrawn"
+    }
+    pending_ids = {
+        attempt.external_review_id
+        for attempt in attempts
+        if attempt.external_review_id and attempt.status != "withdrawn"
+    }
+    pending_ids.update(
+        review.external_review_id
+        for review in reviews
+        if review.external_review_id and review.external_review_id not in withdrawn_ids
+    )
+    return pending_ids
+
+
 def create_review_job(
     db: Session,
     uploads: list[UploadFile],
@@ -367,15 +395,8 @@ def cleanup_expired_customer_data(db: Session, settings: Settings) -> dict[str, 
             if review_ids
             else []
         )
-        external_review_ids = {
-            attempt.external_review_id
-            for attempt in attempts
-            if attempt.external_review_id and attempt.status != "withdrawn"
-        }
-        external_review_ids.update(
-            review.external_review_id
-            for review in customer.reviews
-            if review.external_review_id
+        external_review_ids = external_review_ids_requiring_withdrawal(
+            list(customer.reviews), attempts
         )
         job = DeletionJob(
             account_id=customer.account_id,

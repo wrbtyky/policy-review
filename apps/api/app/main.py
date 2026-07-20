@@ -110,6 +110,7 @@ from .schemas import (
 from .services import (
     create_review_job,
     expire_account_review_jobs,
+    external_review_ids_requiring_withdrawal,
     process_review_job,
     run_temp_storage_sweeper,
     serialize_review,
@@ -118,9 +119,21 @@ from .services import (
 CONSENT_VERSION = "privacy-v2"
 LOGIN_WINDOW_SECONDS = 10 * 60
 LOGIN_MAX_FAILURES = 5
+LOGIN_MAX_TRACKED_CLIENTS = 10_000
 _login_failures: dict[str, list[float]] = defaultdict(list)
 _login_failure_lock = Lock()
 LOGGER = logging.getLogger("policy-review-api")
+
+
+def _prune_login_failures(now: float) -> None:
+    """Drop expired buckets while the caller holds ``_login_failure_lock``."""
+
+    for client_key, failures in list(_login_failures.items()):
+        recent = [value for value in failures if now - value <= LOGIN_WINDOW_SECONDS]
+        if recent:
+            _login_failures[client_key] = recent
+        else:
+            _login_failures.pop(client_key, None)
 
 try:
     APP_VERSION = package_version("policy-review")
@@ -310,15 +323,21 @@ def auth_login(
     db: Session = Depends(get_db),
 ):
     client_ip = request.client.host if request.client else "unknown"
-    client_key = f"{client_ip}:{normalize_username(payload.username)}"
+    # Throttle the client, not an attacker-controlled username. Otherwise one
+    # source can rotate usernames to bypass the cap and create unbounded keys.
+    client_key = client_ip
     now = time.monotonic()
     with _login_failure_lock:
-        recent = [
-            value
-            for value in _login_failures[client_key]
-            if now - value <= LOGIN_WINDOW_SECONDS
-        ]
-        _login_failures[client_key] = recent
+        _prune_login_failures(now)
+        if (
+            client_key not in _login_failures
+            and len(_login_failures) >= LOGIN_MAX_TRACKED_CLIENTS
+        ):
+            raise HTTPException(
+                status_code=429,
+                detail="登录保护正在限流，请稍后重试",
+            )
+        recent = _login_failures[client_key]
         if len(recent) >= LOGIN_MAX_FAILURES:
             raise HTTPException(status_code=429, detail="登录失败次数过多，请十分钟后重试")
     try:
@@ -1445,14 +1464,7 @@ def _queue_customer_deletion(
         if review_ids
         else []
     )
-    external_review_ids = {
-        attempt.external_review_id
-        for attempt in attempts
-        if attempt.external_review_id and attempt.status != "withdrawn"
-    }
-    external_review_ids.update(
-        review.external_review_id for review in reviews if review.external_review_id
-    )
+    external_review_ids = external_review_ids_requiring_withdrawal(reviews, attempts)
     job = DeletionJob(
         account_id=account_id,
         customer_id=customer.id,

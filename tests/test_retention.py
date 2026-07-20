@@ -152,3 +152,52 @@ def test_retention_queues_external_withdrawal_once_before_local_delete(tmp_path)
         assert db.get(Customer, customer_id) is not None
 
     engine.dispose()
+
+
+def test_retention_does_not_requeue_an_already_withdrawn_external_copy(tmp_path) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    now = datetime.now(UTC)
+    settings = replace(
+        get_settings(),
+        data_retention_days=7,
+        temp_dir=tmp_path,
+        integration_enabled=False,
+    )
+
+    with Session(engine) as db:
+        customer = Customer(name="expired-after-withdrawal", created_at=now - timedelta(days=8))
+        db.add(customer)
+        db.flush()
+        review = Review(
+            customer_id=customer.id,
+            created_at=now - timedelta(days=8),
+            external_review_id="already-withdrawn-review",
+        )
+        db.add(review)
+        db.flush()
+        db.add(
+            SyncAttempt(
+                review_id=review.id,
+                idempotency_key="already-withdrawn-snapshot",
+                status="withdrawn",
+                file_status="withdrawn",
+                memory_status="withdrawn",
+                withdrawal_status="withdrawn",
+                external_review_id="already-withdrawn-review",
+            )
+        )
+        db.commit()
+        customer_id = customer.id
+
+        result = cleanup_expired_customer_data(db, settings)
+
+        assert result["queued_deletions"] == 1
+        job = db.query(DeletionJob).filter_by(customer_id=customer_id).one()
+        assert job.external_review_ids_json == []
+        assert process_pending_deletions(db, settings) == 1
+        db.refresh(job)
+        assert job.status == "completed"
+        assert db.get(Customer, customer_id) is None
+
+    engine.dispose()

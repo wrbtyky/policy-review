@@ -122,6 +122,47 @@ def test_login_rate_limit_blocks_repeated_password_guessing() -> None:
         _login_failures.clear()
 
 
+def test_login_rate_limit_cannot_be_bypassed_by_rotating_usernames() -> None:
+    _login_failures.clear()
+    try:
+        with TestClient(app) as client:
+            for index in range(5):
+                response = client.post(
+                    "/api/v1/auth/login",
+                    json={
+                        "username": f"never-existed-{index}",
+                        "password": "definitely-wrong",
+                    },
+                )
+                assert response.status_code == 401
+            blocked = client.post(
+                "/api/v1/auth/login",
+                json={"username": "another-new-name", "password": "definitely-wrong"},
+            )
+            assert blocked.status_code == 429
+            assert len(_login_failures) == 1
+    finally:
+        _login_failures.clear()
+
+
+def test_login_rate_limit_fails_closed_when_client_bucket_cap_is_reached(
+    monkeypatch,
+) -> None:
+    _login_failures.clear()
+    try:
+        _login_failures["another-active-client"] = [time.monotonic()]
+        monkeypatch.setattr("app.main.LOGIN_MAX_TRACKED_CLIENTS", 1)
+        with TestClient(app) as client:
+            blocked = client.post(
+                "/api/v1/auth/login",
+                json={"username": "admin", "password": "definitely-wrong"},
+            )
+        assert blocked.status_code == 429
+        assert len(_login_failures) == 1
+    finally:
+        _login_failures.clear()
+
+
 def test_legacy_admin_cookie_is_revoked_after_session_version_changes() -> None:
     settings = replace(auth_settings(), admin_username="Mixed-Advisor")
     create_schema()
