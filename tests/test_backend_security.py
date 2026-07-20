@@ -19,7 +19,7 @@ from app.services import (
 )
 from fastapi import UploadFile
 from pypdf import PdfReader
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 
@@ -268,5 +268,25 @@ def test_production_readiness_requires_alembic_release_revision(tmp_path) -> Non
         assert ready is False
         assert payload["checks"]["database"] == "ok"
         assert payload["checks"]["schema"] == "error"
+
+        db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
+        db.execute(
+            text("INSERT INTO alembic_version (version_num) VALUES ('0003_reliability')")
+        )
+        db.commit()
+        payload, ready = readiness_status(db, settings, now=now)
+        assert ready is False
+        assert payload["checks"]["schema"] == "error"
+
+        db.execute(
+            text(
+                "UPDATE alembic_version "
+                "SET version_num = '0004_multi_account'"
+            )
+        )
+        db.commit()
+        payload, ready = readiness_status(db, settings, now=now)
+        assert ready is True
+        assert payload["checks"]["schema"] == "ok"
 
     engine.dispose()
