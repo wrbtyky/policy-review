@@ -23,3 +23,27 @@ def test_deploy_requires_matching_source_files_to_be_installed_first() -> None:
 
     deploy_script = (ROOT / "ops/deploy/policy-review-deploy").read_text(encoding="utf-8")
     assert 'SOURCE_VERSION != "$EXPECTED_SOURCE_VERSION"' in deploy_script
+
+
+def test_release_injects_version_and_release_timestamp_into_both_images() -> None:
+    workflow = (ROOT / ".github/workflows/release.yml").read_text(encoding="utf-8")
+
+    assert "APP_RELEASED_AT=${{ steps.release_meta.outputs.released_at }}" in workflow
+    assert "VITE_APP_VERSION=${{ steps.release_meta.outputs.version }}" in workflow
+    assert '"releasedAt": os.environ["RELEASED_AT"]' in workflow
+
+
+def test_predeploy_backups_keep_only_latest_rollback_snapshot() -> None:
+    backup = (ROOT / "ops/backup/policy-review-backup").read_text(encoding="utf-8")
+    deploy = (ROOT / "ops/deploy/policy-review-deploy").read_text(encoding="utf-8")
+
+    assert "forget --tag pre-deploy --keep-last 1 --prune" in backup
+    assert "--cleanup-pre-deploy" in backup
+    assert 'if [[ $REASON != pre-deploy ]]' in backup
+    assert '"$BACKUP_COMMAND" --cleanup-pre-deploy' in deploy
+    assert "cleanup_old_manual_backups" in deploy
+    assert 'resolved_root == /var/backups/policy-review-manual ]] || return 64' in deploy
+    assert r'\( -type d -o -type f \) -name' in deploy
+    assert 'old_backup == "$resolved_root"/before-v* ]] || return 64' in deploy
+    assert 'for old_backup in "${backups[@]:1}"' in deploy
+    assert deploy.index('wait_ready; then') < deploy.index('"$BACKUP_COMMAND" --cleanup-pre-deploy')

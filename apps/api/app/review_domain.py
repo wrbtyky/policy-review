@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from .premium import build_reconciliation, normalize_schedule, sync_premium_issues
 from .schemas import PolicyRecord, ReviewIssue, ReviewSchedule, ReviewSummary
 
 
@@ -10,15 +11,20 @@ def normalize_review_data(
     policies: list[dict[str, Any]],
     schedules: list[dict[str, Any]],
     issues: list[dict[str, Any]],
+    *,
+    invalidate_premium_selection: bool = False,
 ) -> tuple[dict[str, Any], list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
     """Validate a draft and deterministically rebuild all derived totals."""
 
     validated_policies = [
         PolicyRecord.model_validate(item).model_dump(mode="json") for item in policies
     ]
-    validated_schedules = [
-        ReviewSchedule.model_validate(item).model_dump(mode="json") for item in schedules
-    ]
+    validated_schedules = []
+    for item in schedules:
+        normalized_schedule = normalize_schedule(item)
+        validated_schedules.append(
+            ReviewSchedule.model_validate(normalized_schedule).model_dump(mode="json")
+        )
     validated_issues = [
         ReviewIssue.model_validate(item).model_dump(mode="json") for item in issues
     ]
@@ -34,9 +40,20 @@ def normalize_review_data(
     validated_summary["account_value"] = round(
         sum(float(item.get("account_value") or 0) for item in validated_policies), 2
     )
-    validated_summary["next_year_premium"] = round(
-        sum(float(item.get("amount") or 0) for item in validated_schedules), 2
+    reported_total = validated_summary.get("reported_next_year_premium")
+    if reported_total in (None, 0, 0.0) and not validated_summary.get("premium_reconciliation"):
+        reported_total = validated_summary.get("next_year_premium")
+    reconciliation = build_reconciliation(
+        reported_total,
+        validated_schedules,
+        validated_summary.get("premium_reconciliation"),
+        invalidate_selection=invalidate_premium_selection,
     )
+    validated_summary["reported_next_year_premium"] = reconciliation["reported_total"]
+    validated_summary["calculated_next_year_premium"] = reconciliation["schedule_total"]
+    validated_summary["next_year_premium"] = reconciliation["selected_premium"]
+    validated_summary["premium_reconciliation"] = reconciliation
+    validated_issues = sync_premium_issues(validated_issues, reconciliation)
 
     applicant_only = insured_only = both = 0
     for policy in validated_policies:

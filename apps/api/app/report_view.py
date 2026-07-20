@@ -575,6 +575,11 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
                 "amount": float(item.get("amount") or 0),
                 "policyCount": len(numbers),
                 "policyNumbers": numbers,
+                "lineItems": list(item.get("line_items") or []),
+                "lineItemsComplete": bool(item.get("line_items_complete")),
+                "calculatedAmount": float(item.get("calculated_amount") or 0),
+                "difference": float(item.get("difference") or 0),
+                "sourcePages": list(item.get("source_pages") or []),
             }
         )
 

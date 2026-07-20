@@ -44,6 +44,9 @@ export type ReviewSummary = {
   cash_value: number;
   account_value: number;
   next_year_premium: number;
+  reported_next_year_premium?: number;
+  calculated_next_year_premium?: number;
+  premium_reconciliation?: PremiumReconciliation;
   future_ten_year_premium?: number;
   future_total_premium?: number;
   [key: string]: unknown;
@@ -53,6 +56,44 @@ export type ScheduleRecord = {
   month: string;
   amount: number;
   policy_numbers?: string[];
+  line_items?: PremiumLineItem[];
+  line_items_complete?: boolean;
+  calculated_amount?: number;
+  difference?: number;
+  source_pages?: number[];
+  review_state?: "auto" | "edited";
+  policyCount?: number;
+  policyNumbers?: string[];
+  lineItems?: PremiumLineItem[];
+  lineItemsComplete?: boolean;
+  calculatedAmount?: number;
+  sourcePages?: number[];
+};
+
+export type PremiumLineItem = {
+  policy_number: string;
+  amount: number;
+  insurer?: string | null;
+  product_name?: string | null;
+  source_page?: number | null;
+  source?: "parser" | "manual";
+};
+
+export type PremiumReconciliation = {
+  reported_total: number;
+  schedule_total: number;
+  difference: number;
+  status: "matched" | "source_inconsistent" | "incomplete" | "month_mismatch" | string;
+  expected_months?: string[];
+  missing_months?: string[];
+  month_differences?: string[];
+  selected_basis?: "reported" | "schedule" | null;
+  selected_premium?: number;
+  confirmed_by?: string | null;
+  confirmed_at?: string | null;
+  confirmation_note?: string | null;
+  source_pages?: number[];
+  requires_confirmation?: boolean;
 };
 
 export type CategoryView = {
@@ -204,6 +245,12 @@ export type AuthStatus = {
   authenticated: boolean;
   totpRequired?: boolean;
   account: AuthAccount | null;
+};
+
+export type AppMeta = {
+  version: string;
+  releasedAt: string | null;
+  deployedAt: string | null;
 };
 
 export type AdminAccount = AuthAccount & {

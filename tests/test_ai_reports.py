@@ -4,7 +4,8 @@ from app.models import AIMessage, AISession, Customer, Review
 from app.reports import render_encrypted_html, report_data
 
 
-def test_only_approved_ai_analysis_enters_report_data() -> None:
+def test_only_approved_ai_analysis_enters_report_data(monkeypatch) -> None:
+    monkeypatch.setenv("APP_RELEASED_AT", "2026-07-20T10:00:00Z")
     customer = Customer(name="演示客户")
     review = Review(
         customer=customer,
@@ -47,7 +48,13 @@ def test_only_approved_ai_analysis_enters_report_data() -> None:
         )
     ]
     review.ai_sessions = [session]
-    assert report_data(review)["aiAnalysis"] is None
+    initial_data = report_data(review)
+    assert initial_data["aiAnalysis"] is None
+    assert initial_data["release"] == {
+        "version": "0.6.4",
+        "releasedAt": "2026-07-20T10:00:00Z",
+        "deployedAt": None,
+    }
     session.approved = True
     session.approved_by = "advisor"
     assert report_data(review)["aiAnalysis"]["draft"]["summary"] == "这是待确认的 AI 草稿。"

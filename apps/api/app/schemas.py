@@ -36,6 +36,9 @@ class ReviewSummary(BaseModel):
     account_value: float = 0
     dividends: float = 0
     next_year_premium: float = 0
+    reported_next_year_premium: float = 0
+    calculated_next_year_premium: float = 0
+    premium_reconciliation: dict[str, Any] = Field(default_factory=dict)
     future_ten_year_premium: float = 0
     future_total_premium: float = 0
     annual_premiums: list[dict[str, Any]] = Field(default_factory=list)
@@ -126,12 +129,41 @@ class ReviewResponse(BaseModel):
     updated_at: datetime
 
 
+class PremiumLineItem(BaseModel):
+    model_config = ConfigDict(extra="allow")
+
+    policy_number: str = Field(default="", max_length=64)
+    amount: float = Field(ge=0)
+    insurer: str | None = Field(default=None, max_length=200)
+    product_name: str | None = Field(default=None, max_length=500)
+    source_page: int | None = Field(default=None, ge=1)
+    source: Literal["parser", "manual"] = "parser"
+
+
 class ReviewSchedule(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     month: str = Field(min_length=1, max_length=32)
     amount: float = Field(ge=0)
     policy_numbers: list[str] = Field(default_factory=list)
+    line_items: list[PremiumLineItem] = Field(default_factory=list)
+    line_items_complete: bool = False
+    calculated_amount: float = Field(default=0, ge=0)
+    difference: float = 0
+    source_pages: list[int] = Field(default_factory=list)
+    review_state: Literal["auto", "edited"] = "auto"
+
+
+class PremiumReconciliationDecision(BaseModel):
+    selected_basis: Literal["reported", "schedule"]
+    confirmation_note: str = Field(min_length=1, max_length=1000)
+
+    @model_validator(mode="after")
+    def require_meaningful_note(self):
+        self.confirmation_note = self.confirmation_note.strip()
+        if not self.confirmation_note:
+            raise ValueError("缴费差异核对说明不能为空")
+        return self
 
 
 class ReviewIssue(BaseModel):
@@ -152,6 +184,7 @@ class ReviewPatch(BaseModel):
     policies: list[PolicyRecord] | None = None
     schedules: list[ReviewSchedule] | None = None
     issues: list[ReviewIssue] | None = None
+    premium_reconciliation: PremiumReconciliationDecision | None = None
 
 
 class AIMessageCreate(BaseModel):

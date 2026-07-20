@@ -12,7 +12,9 @@ from typing import Any
 import fitz
 from pypdf import PdfReader, PdfWriter
 
-PARSER_VERSION = "cbitc-v3"
+from .premium import build_reconciliation, normalize_schedule, sync_premium_issues
+
+PARSER_VERSION = "cbitc-v4"
 POLICY_NUMBER_RE = re.compile(r"\b[A-Z0-9]{4,5}\*{2}[A-Z0-9]{4}\b")
 POLICY_HEADER_RE = re.compile(r"保单号[：:]\s*([A-Z0-9]{4,5}\*{2}[A-Z0-9]{4})\s*([^\n]*)")
 POLICY_DETAIL_GROUP_RE = re.compile(r"(?:个人|团体)\s*\n?\s*主险\s+")
@@ -323,8 +325,28 @@ def _parse_coverage(pages: list[str]) -> dict[str, Any]:
     return result
 
 
+def _monthly_section_pages(pages: list[str]) -> list[tuple[int, str]]:
+    start = next((index for index, value in enumerate(pages) if "月度交费备忘录" in value), -1)
+    if start < 0:
+        return []
+    stop_headings = ("未来年度交费明细", "保单明细", "保障责任明细")
+    result: list[tuple[int, str]] = []
+    for index in range(start, min(len(pages), start + 5)):
+        value = pages[index]
+        if index > start:
+            stop_positions = [value.find(heading) for heading in stop_headings if heading in value]
+            if stop_positions:
+                prefix = value[: min(stop_positions)].strip()
+                if re.search(r"20\d{2}年\d{1,2}月", prefix):
+                    result.append((index + 1, prefix))
+                break
+        result.append((index + 1, value))
+    return result
+
+
 def _parse_schedules(pages: list[str]) -> tuple[float, list[dict[str, Any]]]:
-    text = "\n".join(value for value in pages if "月度交费备忘录" in value)
+    section_pages = _monthly_section_pages(pages)
+    text = "\n".join(f"__PAGE_{page}__\n{value}" for page, value in section_pages)
     total = _number(_first(r"未来\s*1年\s*的月度待交费金额合计为\s*([\d,.]+)元", text))
     matches = list(re.finditer(r"(20\d{2}年\d{1,2}月)", text))
     schedules: list[dict[str, Any]] = []
@@ -334,12 +356,33 @@ def _parse_schedules(pages: list[str]) -> tuple[float, list[dict[str, Any]]]:
         amounts = re.findall(r"([\d,]+\.\d{2})", block)
         policy_numbers = POLICY_NUMBER_RE.findall(block)
         if amounts:
+            page_markers = re.findall(r"__PAGE_(\d+)__", text[: match.start()])
+            source_page = int(page_markers[-1]) if page_markers else None
+            unique_numbers = list(dict.fromkeys(policy_numbers))
+            detail_amounts = amounts[:-1]
+            complete = bool(unique_numbers) and len(detail_amounts) == len(unique_numbers)
+            line_items = []
+            if complete:
+                line_items = [
+                    {
+                        "policy_number": policy_number,
+                        "amount": _number(amount),
+                        "source_page": source_page,
+                        "source": "parser",
+                    }
+                    for policy_number, amount in zip(unique_numbers, detail_amounts, strict=True)
+                ]
             schedules.append(
-                {
-                    "month": match.group(1),
-                    "amount": _number(amounts[-1]),
-                    "policy_numbers": list(dict.fromkeys(policy_numbers)),
-                }
+                normalize_schedule(
+                    {
+                        "month": match.group(1),
+                        "amount": _number(amounts[-1]),
+                        "policy_numbers": unique_numbers,
+                        "line_items": line_items,
+                        "line_items_complete": complete,
+                        "source_pages": [source_page] if source_page else [],
+                    }
+                )
             )
     return total, schedules
 
@@ -364,7 +407,18 @@ def parse_pdf(path: Path, password: str, source_file_id: str = "source-1") -> Pa
     summary, overview_page = _parse_summary(pages)
     policies, issues = _parse_policies(pages)
     summary["coverage"] = _parse_coverage(pages)
-    summary["next_year_premium"], schedules = _parse_schedules(pages)
+    reported_next_year_premium, schedules = _parse_schedules(pages)
+    policies_by_number = {item["policy_number"]: item for item in policies}
+    for schedule in schedules:
+        for line_item in schedule.get("line_items") or []:
+            policy = policies_by_number.get(line_item.get("policy_number")) or {}
+            line_item["insurer"] = policy.get("insurer")
+            line_item["product_name"] = policy.get("product_name")
+    reconciliation = build_reconciliation(reported_next_year_premium, schedules)
+    summary["reported_next_year_premium"] = reconciliation["reported_total"]
+    summary["calculated_next_year_premium"] = reconciliation["schedule_total"]
+    summary["next_year_premium"] = reconciliation["selected_premium"]
+    summary["premium_reconciliation"] = reconciliation
     (
         summary["future_ten_year_premium"],
         summary["future_total_premium"],
@@ -384,18 +438,7 @@ def parse_pdf(path: Path, password: str, source_file_id: str = "source-1") -> Pa
                 ),
             }
         )
-    schedule_sum = round(sum(item["amount"] for item in schedules), 2)
-    if schedules and abs(schedule_sum - summary["next_year_premium"]) > 0.01:
-        issues.append(
-            {
-                "code": "PREMIUM_SCHEDULE_MISMATCH",
-                "severity": "attention",
-                "message": (
-                    f"月度明细合计 {schedule_sum:,.2f} 元，与报告概览 "
-                    f"{summary['next_year_premium']:,.2f} 元不一致，请人工核对原报告。"
-                ),
-            }
-        )
+    issues = sync_premium_issues(issues, reconciliation)
     return ParsedReport(summary=summary, policies=policies, schedules=schedules, issues=issues)
 
 
@@ -508,9 +551,36 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
     summary["account_value"] = round(
         sum(float(item.get("account_value") or 0) for item in merged_policies), 2
     )
-    summary["next_year_premium"] = round(
-        sum(float(item.get("amount") or 0) for item in schedules.values()), 2
-    )
+    # Exact duplicate reports are already de-duplicated at policy/schedule level,
+    # so their overview premium must not be counted twice either. Distinct source
+    # reports keep distinct signatures and remain additive (with conflicts exposed).
+    reported_by_source: dict[tuple, float] = {}
+    for report in reports:
+        signature = (
+            tuple(sorted(item.get("policy_number") or "" for item in report.policies)),
+            tuple(
+                sorted(
+                    (item.get("month") or "", round(float(item.get("amount") or 0), 2))
+                    for item in report.schedules
+                )
+            ),
+        )
+        reported_by_source.setdefault(
+            signature,
+            float(
+                report.summary.get("reported_next_year_premium")
+                or report.summary.get("next_year_premium")
+                or 0
+            ),
+        )
+    reported_total = round(sum(reported_by_source.values()), 2)
+    merged_schedules = [normalize_schedule(item) for item in schedules.values()]
+    reconciliation = build_reconciliation(reported_total, merged_schedules)
+    summary["reported_next_year_premium"] = reconciliation["reported_total"]
+    summary["calculated_next_year_premium"] = reconciliation["schedule_total"]
+    summary["next_year_premium"] = reconciliation["selected_premium"]
+    summary["premium_reconciliation"] = reconciliation
+    issues = sync_premium_issues(issues, reconciliation)
     issues.append(
         {
             "code": "MULTI_SOURCE_MERGED",
@@ -523,7 +593,7 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
     return ParsedReport(
         summary=summary,
         policies=merged_policies,
-        schedules=list(schedules.values()),
+        schedules=merged_schedules,
         issues=issues,
         source_count=len(reports),
     )

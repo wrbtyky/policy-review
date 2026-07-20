@@ -18,6 +18,18 @@ source "$CONFIG"
 export RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}"
 
+cleanup_predeploy_repo() {
+  local repository=$1
+  restic --repo "$repository" forget --tag pre-deploy --keep-last 1 --prune
+}
+
+if [[ ${1:-} == --cleanup-pre-deploy ]]; then
+  cleanup_predeploy_repo "$LOCAL_RESTIC_REPOSITORY"
+  cleanup_predeploy_repo "$R2_RESTIC_REPOSITORY"
+  echo "发布前加密快照清理完成：只保留最新一份"
+  exit 0
+fi
+
 REASON=scheduled
 if [[ ${1:-} == --reason ]]; then REASON=${2:-scheduled}; fi
 STAGING_ROOT=/var/lib/policy-review-backup
@@ -60,7 +72,11 @@ backup_repo() {
   fi
   restic --repo "$repository" backup "$STAGE" \
     --tag policy-review --tag "$REASON" --host "$(hostname -s)"
-  restic --repo "$repository" forget --keep-within 7d --prune
+  if [[ $REASON != pre-deploy ]]; then
+    # Pre-deploy snapshots are pruned only after the new release passes its
+    # health check. A failed release must retain every available rollback point.
+    restic --repo "$repository" forget --keep-within 7d --prune
+  fi
 }
 
 backup_repo "$LOCAL_RESTIC_REPOSITORY"

@@ -1,4 +1,4 @@
-const CACHE = "policy-review-shell-v11";
+const CACHE = "policy-review-shell-v12";
 const SCOPE_URL = new URL("./", self.location.href);
 const APP_SHELL = SCOPE_URL.toString();
 const SHELL_URLS = ["./", "./icon.svg", "./manifest.webmanifest"]
@@ -23,26 +23,17 @@ self.addEventListener("fetch", (event) => {
     url.pathname.includes("/api/")
   ) return;
 
-  if (event.request.mode === "navigate") {
-    event.respondWith(
-      fetch(event.request).then((response) => {
-        if (response.ok) {
-          const copy = response.clone();
-          caches.open(CACHE).then((cache) => cache.put(event.request, copy));
-        }
-        return response;
-      }).catch(async () => (await caches.match(event.request)) || caches.match(APP_SHELL)),
-    );
-    return;
-  }
-
+  // Network-first prevents an installed PWA from keeping an older hashed JS
+  // bundle after a release. The cache remains only as an offline fallback.
   event.respondWith(
-    caches.match(event.request).then((cached) => cached || fetch(event.request).then((response) => {
+    fetch(event.request).then((response) => {
       if (response.ok) {
         const copy = response.clone();
         caches.open(CACHE).then((cache) => cache.put(event.request, copy));
       }
       return response;
-    })),
+    }).catch(async () => (await caches.match(event.request)) || (
+      event.request.mode === "navigate" ? caches.match(APP_SHELL) : Response.error()
+    )),
   );
 });

@@ -13,6 +13,7 @@ __pycache__/
 htmlcov/
 data/
 tmp/
+.tmp/
 output/
 release/
 apps/web/node_modules/

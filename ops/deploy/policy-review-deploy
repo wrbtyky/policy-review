@@ -12,6 +12,8 @@ BACKUP_COMMAND=${POLICY_REVIEW_BACKUP_COMMAND:-/usr/local/sbin/policy-review-bac
 HEALTH_ATTEMPTS=${POLICY_REVIEW_HEALTH_ATTEMPTS:-30}
 HEALTH_DELAY_SECONDS=${POLICY_REVIEW_HEALTH_DELAY_SECONDS:-4}
 MIGRATION_COMPLETED=no
+CANDIDATE_DEPLOYED_AT=$(date -u +%FT%TZ)
+MANUAL_BACKUP_ROOT=${POLICY_REVIEW_MANUAL_BACKUP_ROOT:-/var/backups/policy-review-manual}
 
 [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ $API_IMAGE =~ ^ghcr\.io/[a-z0-9._-]+/policy-review-api@sha256:[0-9a-f]{64}$ ]]
@@ -37,6 +39,7 @@ cd "$APP_DIR"
 PREVIOUS_VERSION=""
 PREVIOUS_API=""
 PREVIOUS_WEB=""
+PREVIOUS_DEPLOYED_AT=""
 if [[ -f $STATE_FILE ]]; then
   # The file is root-owned, mode 0600 and written only by this script.
   # shellcheck disable=SC1090
@@ -44,6 +47,7 @@ if [[ -f $STATE_FILE ]]; then
   PREVIOUS_VERSION=${RELEASE_VERSION:-}
   PREVIOUS_API=${POLICY_REVIEW_API_IMAGE:-}
   PREVIOUS_WEB=${POLICY_REVIEW_WEB_IMAGE:-}
+  PREVIOUS_DEPLOYED_AT=${DEPLOYED_AT:-}
 else
   CURRENT_API_CONTAINER=$(docker compose --env-file .env.production ps -q api || true)
   CURRENT_WEB_CONTAINER=$(docker compose --env-file .env.production ps -q web || true)
@@ -55,9 +59,10 @@ else
 fi
 
 deploy_images() {
-  local api=$1 web=$2 migrate=${3:-yes}
+  local api=$1 web=$2 migrate=${3:-yes} deployed_at=${4:-$CANDIDATE_DEPLOYED_AT}
   export POLICY_REVIEW_API_IMAGE=$api
   export POLICY_REVIEW_WEB_IMAGE=$web
+  export APP_DEPLOYED_AT=$deployed_at
   # This function is called as an `if` condition, where Bash disables the
   # usual `set -e` behaviour inside the function body. Every critical command
   # therefore returns explicitly on failure.
@@ -111,34 +116,52 @@ rollback_crosses_tenant_boundary() {
 }
 
 write_state() {
-  local version=$1 api=$2 web=$3
+  local version=$1 api=$2 web=$3 deployed_at=${4:-$CANDIDATE_DEPLOYED_AT}
   local temp_state
   temp_state=$(mktemp "$APP_DIR/.release-current.XXXXXX")
   {
     printf 'RELEASE_VERSION=%q\n' "$version"
     printf 'POLICY_REVIEW_API_IMAGE=%q\n' "$api"
     printf 'POLICY_REVIEW_WEB_IMAGE=%q\n' "$web"
-    printf 'DEPLOYED_AT=%q\n' "$(date -u +%FT%TZ)"
+    printf 'DEPLOYED_AT=%q\n' "$deployed_at"
   } >"$temp_state"
   chmod 600 "$temp_state"
   mv -f "$temp_state" "$STATE_FILE"
 }
 
 persist_env_images() {
-  local api=$1 web=$2 temp_env
+  local api=$1 web=$2 deployed_at=${3:-$CANDIDATE_DEPLOYED_AT} temp_env
   temp_env=$(mktemp "$APP_DIR/.env.production.XXXXXX")
-  awk -v api="$api" -v web="$web" '
-    BEGIN { api_seen=0; web_seen=0 }
+  awk -v api="$api" -v web="$web" -v deployed_at="$deployed_at" '
+    BEGIN { api_seen=0; web_seen=0; deployed_seen=0 }
     /^POLICY_REVIEW_API_IMAGE=/ { print "POLICY_REVIEW_API_IMAGE=" api; api_seen=1; next }
     /^POLICY_REVIEW_WEB_IMAGE=/ { print "POLICY_REVIEW_WEB_IMAGE=" web; web_seen=1; next }
+    /^APP_DEPLOYED_AT=/ { print "APP_DEPLOYED_AT=" deployed_at; deployed_seen=1; next }
     { print }
     END {
       if (!api_seen) print "POLICY_REVIEW_API_IMAGE=" api
       if (!web_seen) print "POLICY_REVIEW_WEB_IMAGE=" web
+      if (!deployed_seen) print "APP_DEPLOYED_AT=" deployed_at
     }
   ' .env.production >"$temp_env"
   chmod 600 "$temp_env"
   mv -f "$temp_env" .env.production
+}
+
+cleanup_old_manual_backups() {
+  [[ -d $MANUAL_BACKUP_ROOT ]] || return 0
+  local resolved_root
+  resolved_root=$(readlink -f "$MANUAL_BACKUP_ROOT") || return $?
+  [[ -n $resolved_root && $resolved_root == /var/backups/policy-review-manual ]] || return 64
+  mapfile -t backups < <(
+    find "$resolved_root" -mindepth 1 -maxdepth 1 \( -type d -o -type f \) -name 'before-v*' \
+      -printf '%T@\t%p\n' | sort -nr | cut -f2-
+  ) || return $?
+  local old_backup
+  for old_backup in "${backups[@]:1}"; do
+    [[ $old_backup == "$resolved_root"/before-v* ]] || return 64
+    rm -rf --one-file-system -- "$old_backup" || return $?
+  done
 }
 
 wait_ready() {
@@ -155,9 +178,15 @@ wait_ready() {
   return 1
 }
 
-if deploy_images "$API_IMAGE" "$WEB_IMAGE" && wait_ready; then
-  persist_env_images "$API_IMAGE" "$WEB_IMAGE"
-  write_state "$VERSION" "$API_IMAGE" "$WEB_IMAGE"
+if deploy_images "$API_IMAGE" "$WEB_IMAGE" yes "$CANDIDATE_DEPLOYED_AT" && wait_ready; then
+  persist_env_images "$API_IMAGE" "$WEB_IMAGE" "$CANDIDATE_DEPLOYED_AT"
+  write_state "$VERSION" "$API_IMAGE" "$WEB_IMAGE" "$CANDIDATE_DEPLOYED_AT"
+  if ! "$BACKUP_COMMAND" --cleanup-pre-deploy; then
+    echo "警告：发布前加密快照未能自动清理，请稍后人工检查。" >&2
+  fi
+  if ! cleanup_old_manual_backups; then
+    echo "警告：较早的手工版本备份未能自动清理，请稍后人工检查。" >&2
+  fi
   echo "部署完成：$VERSION"
   exit 0
 fi
@@ -166,7 +195,7 @@ echo "新版本未通过健康检查，正在评估安全恢复方式。" >&2
 if rollback_crosses_tenant_boundary; then
   # Keep Compose pinned to the tenant-aware images. Otherwise a later manual
   # `docker compose up` could silently recreate the old single-tenant API.
-  persist_env_images "$API_IMAGE" "$WEB_IMAGE"
+  persist_env_images "$API_IMAGE" "$WEB_IMAGE" "$CANDIDATE_DEPLOYED_AT"
   echo "多账号迁移已经完成，禁止仅回滚应用到 ${PREVIOUS_VERSION:-旧版本}。" >&2
   echo "已保留 $VERSION 容器和部署前加密备份；请检查日志并修复新版本。" >&2
   exit 71
@@ -174,10 +203,10 @@ fi
 
 if [[ -n $PREVIOUS_API && -n $PREVIOUS_WEB ]]; then
   echo "当前迁移仍兼容上一版本，开始回滚容器。" >&2
-  deploy_images "$PREVIOUS_API" "$PREVIOUS_WEB" no
+  deploy_images "$PREVIOUS_API" "$PREVIOUS_WEB" no "${PREVIOUS_DEPLOYED_AT:-$CANDIDATE_DEPLOYED_AT}"
   wait_ready || { echo "回滚后健康检查仍失败，需要人工处理。" >&2; exit 70; }
-  persist_env_images "$PREVIOUS_API" "$PREVIOUS_WEB"
-  write_state "${PREVIOUS_VERSION:-previous}" "$PREVIOUS_API" "$PREVIOUS_WEB"
+  persist_env_images "$PREVIOUS_API" "$PREVIOUS_WEB" "${PREVIOUS_DEPLOYED_AT:-$CANDIDATE_DEPLOYED_AT}"
+  write_state "${PREVIOUS_VERSION:-previous}" "$PREVIOUS_API" "$PREVIOUS_WEB" "${PREVIOUS_DEPLOYED_AT:-$CANDIDATE_DEPLOYED_AT}"
   echo "已回滚到：${PREVIOUS_VERSION:-previous}"
 else
   echo "没有可用的上一版本镜像记录；已保留部署前加密备份。" >&2

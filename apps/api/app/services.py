@@ -175,6 +175,7 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
             issues_json=result.issues,
             source_count=result.source_count,
             parser_version=result.parser_version,
+            schema_version=2,
         )
         db.add(review)
         db.flush()
@@ -187,6 +188,7 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
                     "source_count": result.source_count,
                     "policy_count": len(result.policies),
                     "parser_version": result.parser_version,
+                    "schema_version": 2,
                 },
             )
         )

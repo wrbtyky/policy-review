@@ -38,10 +38,12 @@ services:
 
   migrate:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.3}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.4}"
     build:
       context: .
       dockerfile: Dockerfile.api
+      args:
+        APP_RELEASED_AT: "${APP_RELEASED_AT:-}"
     restart: "no"
     command: ["alembic", "upgrade", "head"]
     environment:
@@ -56,13 +58,16 @@ services:
 
   api:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.3}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.4}"
     build:
       context: .
       dockerfile: Dockerfile.api
+      args:
+        APP_RELEASED_AT: "${APP_RELEASED_AT:-}"
     restart: unless-stopped
     environment:
       APP_ENV: production
+      APP_DEPLOYED_AT: "${APP_DEPLOYED_AT:-}"
       APP_DATABASE_URL: "postgresql+psycopg://policy_review:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD is required}@postgres/policy_review"
       APP_TEMP_DIR: /app/tmp/uploads
       APP_OUTPUT_DIR: /app/output
@@ -126,10 +131,12 @@ services:
 
   worker:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.3}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.4}"
     build:
       context: .
       dockerfile: Dockerfile.api
+      args:
+        APP_RELEASED_AT: "${APP_RELEASED_AT:-}"
     restart: unless-stopped
     command: ["python", "-m", "app.worker"]
     environment:
@@ -169,10 +176,12 @@ services:
     cpus: "1.0"
 
   hermes-crm-bridge:
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.3}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.4}"
     build:
       context: .
       dockerfile: Dockerfile.api
+      args:
+        APP_RELEASED_AT: "${APP_RELEASED_AT:-}"
     restart: unless-stopped
     command:
       - uvicorn
@@ -213,12 +222,14 @@ services:
     logging: *default-logging
 
   web:
-    image: "${POLICY_REVIEW_WEB_IMAGE:-policy-review-web:0.6.3}"
+    image: "${POLICY_REVIEW_WEB_IMAGE:-policy-review-web:0.6.4}"
     build:
       context: ./apps/web
       args:
         VITE_BASE_URL: "${VITE_BASE_URL:-/}"
         VITE_API_BASE: "${VITE_API_BASE:-/api/v1}"
+        VITE_APP_VERSION: "${APP_VERSION:-0.6.4}"
+        VITE_RELEASED_AT: "${APP_RELEASED_AT:-}"
     restart: unless-stopped
     user: "101:101"
     read_only: true
