@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import UploadFile
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
@@ -20,11 +20,16 @@ from .models import (
     Review,
     ReviewJob,
     SyncAttempt,
+    UserAccount,
 )
 from .parser import PDFPasswordError, merge_reports, parse_pdf
 from .report_view import build_report_view
 
 LOGGER = logging.getLogger("policy-review-services")
+
+
+class AccountUnavailableError(RuntimeError):
+    """The job owner was disabled or entered deletion while parsing."""
 
 
 def create_review_job(
@@ -111,6 +116,22 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
             job.expires_at = datetime.now(UTC) + timedelta(minutes=settings.job_ttl_minutes)
             db.commit()
         result = merge_reports(reports)
+        # Serialize the final write with account deletion. If parsing wins the
+        # lock, deletion sees and queues the new customer. If deletion wins,
+        # this job is discarded without recreating customer data afterward.
+        account = db.execute(
+            select(UserAccount)
+            .where(UserAccount.id == job.account_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if (
+            account is None
+            or not account.is_active
+            or account.deletion_requested_at is not None
+            or account.deleted_at is not None
+        ):
+            raise AccountUnavailableError("review job owner is unavailable")
         customer = Customer(
             account_id=job.account_id,
             name=result.summary.get("customer_name") or "待确认客户",
@@ -148,6 +169,20 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
         db.commit()
         db.refresh(job)
         return job
+    except AccountUnavailableError:
+        db.rollback()
+        current_job = db.get(ReviewJob, job_id)
+        if current_job is not None:
+            if _remove_job_directory(current_job, settings):
+                db.delete(current_job)
+            else:
+                current_job.status = "failed"
+                current_job.progress = 0
+                current_job.message = "账号已停用，解析结果未保存"
+                current_job.error = "account_unavailable"
+                current_job.expires_at = datetime.now(UTC)
+            db.commit()
+        raise
     except PDFPasswordError as exc:
         db.rollback()
         job = db.get(ReviewJob, job_id)

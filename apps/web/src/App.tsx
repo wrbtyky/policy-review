@@ -253,17 +253,10 @@ export default function App() {
   async function searchHermes() {
     if (!active) return; setHermesBusy(true);
     try {
-      let rows: CandidateMatch[];
-      try {
-        rows = await api<CandidateMatch[]>("/api/v1/integrations/customer-candidates", {
-          method: "POST", headers: {"Content-Type": "application/json"},
-          body: JSON.stringify({name: active.customer_name}),
-        });
-      } catch (error) {
-        if (!(error instanceof ApiError) || ![404, 405].includes(error.status)) throw error;
-        // 兼容一个发布周期的 v0.5.x GET 接口；新版本不会把姓名写进 URL/访问日志。
-        rows = await api<CandidateMatch[]>(`/api/v1/integrations/customer-candidates?name=${encodeURIComponent(active.customer_name)}`);
-      }
+      const rows = await api<CandidateMatch[]>("/api/v1/integrations/customer-candidates", {
+        method: "POST", headers: {"Content-Type": "application/json"},
+        body: JSON.stringify({name: active.customer_name}),
+      });
       setHermesCandidates(rows);
       setMessage(rows.length ? `找到 ${rows.length} 个 Hermes 候选客户，请人工确认` : "Hermes 中未找到同名候选客户");
     } catch (error) { setMessage((error as Error).message); }

@@ -87,7 +87,6 @@ class Customer(Base):
         ForeignKey("user_accounts.id", ondelete="RESTRICT"),
         index=True,
         default=LEGACY_ADMIN_ID,
-        server_default=LEGACY_ADMIN_ID,
     )
     name: Mapped[str] = mapped_column(String(120), index=True)
     masked_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
@@ -112,7 +111,6 @@ class ReviewJob(Base):
         ForeignKey("user_accounts.id", ondelete="RESTRICT"),
         index=True,
         default=LEGACY_ADMIN_ID,
-        server_default=LEGACY_ADMIN_ID,
     )
     status: Mapped[str] = mapped_column(String(32), default="awaiting_password")
     progress: Mapped[int] = mapped_column(Integer, default=0)
@@ -209,7 +207,6 @@ class AgentProfile(Base):
         unique=True,
         index=True,
         default=LEGACY_ADMIN_ID,
-        server_default=LEGACY_ADMIN_ID,
     )
     display_name: Mapped[str] = mapped_column(String(120), default="专属保险顾问")
     phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
@@ -265,7 +262,6 @@ class DeletionJob(Base):
         ForeignKey("user_accounts.id", ondelete="RESTRICT"),
         index=True,
         default=LEGACY_ADMIN_ID,
-        server_default=LEGACY_ADMIN_ID,
     )
     customer_id: Mapped[str] = mapped_column(String(36), index=True)
     requested_by: Mapped[str] = mapped_column(String(120), default="admin")

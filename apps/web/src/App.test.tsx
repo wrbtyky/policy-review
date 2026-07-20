@@ -47,6 +47,7 @@ function authenticatedFetch(
     if (path.endsWith("/api/v1/ai/status")) return json({configured: false, authorized: false, username: "", model: null, reasoningEffort: null, entitlements: [], expiresAt: null});
     if (path.endsWith("/ai-analysis")) return json(null);
     if (path.endsWith("/integrations/reviews/review-1/link")) return json(link);
+    if (path.endsWith("/api/v1/integrations/customer-candidates") && init?.method === "POST") return json([]);
     if (path.endsWith("/api/v1/reviews/review-1/draft") && init?.method === "PATCH") {
       const body = JSON.parse(String(init.body));
       currentReview = {...currentReview, ...body, revision: currentReview.revision! + 1};
@@ -163,6 +164,15 @@ describe("App", () => {
     expect(await screen.findByText("关联并追加客户保单检视")).toBeInTheDocument();
     expect(screen.queryByText("AI 深度解读")).not.toBeInTheDocument();
     expect(requests.some(({path}) => path.endsWith("/integrations/reviews/review-1/link"))).toBe(true);
+
+    fireEvent.click(screen.getByRole("button", {name: /查找 Hermes 客户/}));
+    await waitFor(() => expect(
+      requests.some(({path}) => path.endsWith("/api/v1/integrations/customer-candidates")),
+    ).toBe(true));
+    const search = requests.find(({path}) => path.endsWith("/api/v1/integrations/customer-candidates"))!;
+    expect(search.path).not.toContain("?");
+    expect(search.init?.method).toBe("POST");
+    expect(JSON.parse(String(search.init?.body))).toEqual({name: makeReview("confirmed").customer_name});
   });
 
   it("退出登录时清除上一账号的状态提示", async () => {

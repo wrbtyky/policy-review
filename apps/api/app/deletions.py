@@ -163,7 +163,8 @@ def finalize_deleted_accounts(db: Session) -> int:
         db.query(AuditEvent).filter(
             or_(AuditEvent.account_id == account.id, AuditEvent.actor == old_username)
         ).delete(synchronize_session=False)
-        account.username = f"deleted-{account.id}"
+        # username is VARCHAR(40): "deleted-" plus the UUID's 32 hex digits.
+        account.username = f"deleted-{account.id.replace('-', '')[:32]}"
         account.display_name = "已删除账号"
         account.password_hash = "deleted"
         account.role = "deleted"

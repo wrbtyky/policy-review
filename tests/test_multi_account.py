@@ -397,6 +397,7 @@ def test_password_change_reset_disable_and_account_deletion_revoke_sessions(
             assert scrubbed.deleted_at is not None
             assert scrubbed.display_name == "已删除账号"
             assert scrubbed.username.startswith("deleted-")
+            assert len(scrubbed.username) == 40
             assert scrubbed.hermes_connector_key is None
     finally:
         tester.close()

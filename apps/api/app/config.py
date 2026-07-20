@@ -5,6 +5,7 @@ import os
 from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 SECRET_FILE_LIMIT_BYTES = 64 * 1024
 
@@ -51,6 +52,26 @@ def read_env_or_file(name: str, default: str | None = None) -> str | None:
 
 def _bool(name: str, default: bool = False) -> bool:
     return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _normalize_hermes_base_url(value: str) -> str:
+    parsed = urlsplit(value.strip())
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError("Hermes connector base_url must be an HTTP(S) service URL")
+    return urlunsplit(
+        (
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            parsed.path.rstrip("/"),
+            "",
+            "",
+        )
+    )
 
 
 @dataclass(frozen=True)
@@ -102,9 +123,38 @@ class Settings:
     def has_ai_entitlement(self, capability: str) -> bool:
         return self.ai_enabled and capability in self.ai_entitlements
 
+    def validate_connector_isolation(self) -> None:
+        """Reject aliases that would assign one Hermes store to two accounts."""
+        identities: dict[tuple[str, str], str] = {}
+        for key, connector in self.hermes_account_connectors.items():
+            identity = (
+                _normalize_hermes_base_url(connector["base_url"]),
+                connector["service_token"],
+            )
+            previous = identities.get(identity)
+            if previous is not None:
+                raise RuntimeError(
+                    "Hermes connector credentials must be unique; connector aliases "
+                    f"{previous!r} and {key!r} target the same store"
+                )
+            identities[identity] = key
+
+        if self.hermes_base_url and self.hermes_crm_service_token:
+            default_identity = (
+                _normalize_hermes_base_url(self.hermes_base_url),
+                self.hermes_crm_service_token,
+            )
+            reused_by = identities.get(default_identity)
+            if reused_by is not None:
+                raise RuntimeError(
+                    "Hermes account connector credentials must not reuse the legacy "
+                    f"default connector ({reused_by!r})"
+                )
+
     def validate_for_startup(self, component: str = "api") -> None:
         if component not in {"api", "worker"}:
             raise ValueError(f"Unknown application component: {component}")
+        self.validate_connector_isolation()
         if self.env != "production":
             return
         errors: list[str] = []
@@ -192,6 +242,7 @@ def get_settings() -> Settings:
         if (
             not isinstance(key, str)
             or not key
+            or key == "default"
             or not isinstance(value, dict)
             or not isinstance(value.get("base_url"), str)
             or not isinstance(value.get("service_token"), str)
@@ -201,7 +252,7 @@ def get_settings() -> Settings:
                 "Each Hermes account connector needs base_url and a 32+ character service_token"
             )
         hermes_account_connectors[key] = {
-            "base_url": value["base_url"],
+            "base_url": _normalize_hermes_base_url(value["base_url"]),
             "service_token": value["service_token"],
         }
     settings = Settings(
@@ -260,6 +311,7 @@ def get_settings() -> Settings:
         hermes_crm_service_token=read_env_or_file("HERMES_CRM_SERVICE_TOKEN") or None,
         hermes_account_connectors=hermes_account_connectors,
     )
+    settings.validate_connector_isolation()
     return settings
 
 

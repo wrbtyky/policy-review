@@ -28,7 +28,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -1490,6 +1490,14 @@ def _request_account_deletion(
     db: Session,
     config: Settings,
 ) -> dict:
+    account = db.execute(
+        select(UserAccount)
+        .where(UserAccount.id == account.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if account is None:
+        raise HTTPException(status_code=404, detail="账号不存在")
     if account.role == "admin":
         raise HTTPException(status_code=409, detail="管理员账号不能通过此入口删除")
     if account.deleted_at:

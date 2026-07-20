@@ -62,13 +62,16 @@ def _add_owner(table: str, *, nullable: bool = False) -> None:
             )
         )
         with op.batch_alter_table(table) as batch:
-            if not nullable:
-                batch.alter_column(
-                    "account_id",
-                    existing_type=sa.String(36),
-                    nullable=False,
-                    server_default=LEGACY_ADMIN_ID,
-                )
+            # The default is only needed while existing rows are backfilled.
+            # Remove it before the migration completes so a rolled-back
+            # single-tenant application cannot silently write new admin-owned
+            # rows after tester data exists.
+            batch.alter_column(
+                "account_id",
+                existing_type=sa.String(36),
+                nullable=nullable,
+                server_default=None,
+            )
             batch.create_foreign_key(
                 f"fk_{table}_account_id_user_accounts",
                 "user_accounts",
@@ -217,7 +220,7 @@ def upgrade() -> None:
                 "account_id",
                 existing_type=sa.String(36),
                 nullable=False,
-                server_default=LEGACY_ADMIN_ID,
+                server_default=None,
             )
             batch.create_foreign_key(
                 "fk_agent_profiles_account_id_user_accounts",
