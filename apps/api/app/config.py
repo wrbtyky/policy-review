@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import json
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import urlsplit, urlunsplit
 
 SECRET_FILE_LIMIT_BYTES = 64 * 1024
 
@@ -52,18 +54,38 @@ def _bool(name: str, default: bool = False) -> bool:
     return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
 
 
+def _normalize_hermes_base_url(value: str) -> str:
+    parsed = urlsplit(value.strip())
+    if (
+        parsed.scheme.lower() not in {"http", "https"}
+        or not parsed.netloc
+        or parsed.query
+        or parsed.fragment
+    ):
+        raise RuntimeError("Hermes connector base_url must be an HTTP(S) service URL")
+    return urlunsplit(
+        (
+            parsed.scheme.lower(),
+            parsed.netloc.lower(),
+            parsed.path.rstrip("/"),
+            "",
+            "",
+        )
+    )
+
+
 @dataclass(frozen=True)
 class Settings:
     env: str
-    database_url: str
+    database_url: str = field(repr=False)
     temp_dir: Path
     output_dir: Path
     allowed_origins: tuple[str, ...]
     auth_disabled: bool
     admin_username: str
-    admin_password: str
-    session_secret: str
-    totp_secret: str | None
+    admin_password: str = field(repr=False)
+    session_secret: str = field(repr=False)
+    totp_secret: str | None = field(repr=False)
     job_ttl_minutes: int
     max_upload_files: int
     max_pdf_bytes: int
@@ -77,7 +99,7 @@ class Settings:
     integration_enabled: bool
     ai_feature_enabled: bool
     ai_entitlements: frozenset[str]
-    ai_license_secret: str | None
+    ai_license_secret: str | None = field(repr=False)
     openai_model: str
     openai_reasoning_effort: str
     openai_zdr_approved: bool
@@ -85,8 +107,9 @@ class Settings:
     hermes_base_url: str | None
     hermes_model_gateway_url: str | None
     hermes_model_timeout_seconds: int
-    hermes_service_token: str | None
-    hermes_crm_service_token: str | None
+    hermes_service_token: str | None = field(repr=False)
+    hermes_crm_service_token: str | None = field(repr=False)
+    hermes_account_connectors: dict[str, dict[str, str]] = field(repr=False)
 
     @property
     def ai_enabled(self) -> bool:
@@ -100,9 +123,48 @@ class Settings:
     def has_ai_entitlement(self, capability: str) -> bool:
         return self.ai_enabled and capability in self.ai_entitlements
 
+    def validate_connector_isolation(self) -> None:
+        """Reject aliases that would assign one Hermes store to two accounts."""
+        endpoints: dict[str, str] = {}
+        service_tokens: dict[str, str] = {}
+        for key, connector in self.hermes_account_connectors.items():
+            endpoint = _normalize_hermes_base_url(connector["base_url"])
+            previous_endpoint = endpoints.get(endpoint)
+            if previous_endpoint is not None:
+                raise RuntimeError(
+                    "Hermes connector endpoints must be unique; connector aliases "
+                    f"{previous_endpoint!r} and {key!r} may target the same store"
+                )
+            endpoints[endpoint] = key
+
+            token = connector["service_token"]
+            previous_token = service_tokens.get(token)
+            if previous_token is not None:
+                raise RuntimeError(
+                    "Hermes connector service tokens must be unique; connectors "
+                    f"{previous_token!r} and {key!r} reuse one credential"
+                )
+            service_tokens[token] = key
+
+        if self.hermes_base_url and self.hermes_crm_service_token:
+            default_endpoint = _normalize_hermes_base_url(self.hermes_base_url)
+            reused_endpoint_by = endpoints.get(default_endpoint)
+            if reused_endpoint_by is not None:
+                raise RuntimeError(
+                    "Hermes account connector endpoint must not reuse the legacy "
+                    f"default connector ({reused_endpoint_by!r})"
+                )
+            reused_token_by = service_tokens.get(self.hermes_crm_service_token)
+            if reused_token_by is not None:
+                raise RuntimeError(
+                    "Hermes account connector service token must not reuse the legacy "
+                    f"default connector ({reused_token_by!r})"
+                )
+
     def validate_for_startup(self, component: str = "api") -> None:
         if component not in {"api", "worker"}:
             raise ValueError(f"Unknown application component: {component}")
+        self.validate_connector_isolation()
         if self.env != "production":
             return
         errors: list[str] = []
@@ -161,12 +223,16 @@ class Settings:
                         "OPENAI_REASONING_EFFORT must remain medium unless explicitly approved"
                     )
         if self.integration_enabled:
-            if not self.hermes_base_url:
-                errors.append("HERMES_BASE_URL must be configured when CRM integration is enabled")
-            if not self.hermes_crm_service_token or len(self.hermes_crm_service_token) < 32:
+            default_connector_ready = bool(
+                self.hermes_base_url
+                and self.hermes_crm_service_token
+                and len(self.hermes_crm_service_token) >= 32
+            )
+            if not default_connector_ready and not self.hermes_account_connectors:
                 errors.append(
-                    "HERMES_CRM_SERVICE_TOKEN must contain at least 32 characters "
-                    "when CRM integration is enabled"
+                    "CRM integration needs either the default HERMES_BASE_URL plus a "
+                    "32+ character HERMES_CRM_SERVICE_TOKEN, or at least one "
+                    "HERMES_ACCOUNT_CONNECTORS_JSON entry"
                 )
         if errors:
             raise RuntimeError("Unsafe production configuration: " + "; ".join(errors))
@@ -174,6 +240,31 @@ class Settings:
 
 @lru_cache(maxsize=1)
 def get_settings() -> Settings:
+    connector_raw = read_env_or_file("HERMES_ACCOUNT_CONNECTORS_JSON", "{}") or "{}"
+    try:
+        parsed_connectors = json.loads(connector_raw)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError("HERMES_ACCOUNT_CONNECTORS_JSON must be valid JSON") from exc
+    if not isinstance(parsed_connectors, dict):
+        raise RuntimeError("HERMES_ACCOUNT_CONNECTORS_JSON must be a JSON object")
+    hermes_account_connectors: dict[str, dict[str, str]] = {}
+    for key, value in parsed_connectors.items():
+        if (
+            not isinstance(key, str)
+            or not key
+            or key == "default"
+            or not isinstance(value, dict)
+            or not isinstance(value.get("base_url"), str)
+            or not isinstance(value.get("service_token"), str)
+            or len(value["service_token"]) < 32
+        ):
+            raise RuntimeError(
+                "Each Hermes account connector needs base_url and a 32+ character service_token"
+            )
+        hermes_account_connectors[key] = {
+            "base_url": _normalize_hermes_base_url(value["base_url"]),
+            "service_token": value["service_token"],
+        }
     settings = Settings(
         env=os.getenv("APP_ENV", "development"),
         database_url=read_env_or_file(
@@ -228,7 +319,9 @@ def get_settings() -> Settings:
         hermes_model_timeout_seconds=int(os.getenv("HERMES_MODEL_TIMEOUT_SECONDS", "120")),
         hermes_service_token=read_env_or_file("HERMES_SERVICE_TOKEN") or None,
         hermes_crm_service_token=read_env_or_file("HERMES_CRM_SERVICE_TOKEN") or None,
+        hermes_account_connectors=hermes_account_connectors,
     )
+    settings.validate_connector_isolation()
     return settings
 
 

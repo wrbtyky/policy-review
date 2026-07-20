@@ -9,9 +9,11 @@ import pytest
 from app.config import get_settings
 from app.db import Base
 from app.health import readiness_status, record_worker_heartbeat
-from app.models import Customer, Review, ReviewJob
+from app.models import Customer, Review, ReviewJob, UserAccount
+from app.parser import ParsedReport
 from app.reports import render_pdf
 from app.services import (
+    AccountUnavailableError,
     cleanup_expired_jobs,
     create_review_job,
     process_review_job,
@@ -19,7 +21,7 @@ from app.services import (
 )
 from fastapi import UploadFile
 from pypdf import PdfReader
-from sqlalchemy import create_engine
+from sqlalchemy import create_engine, text
 from sqlalchemy.orm import Session
 
 
@@ -225,6 +227,63 @@ def test_parser_failure_rolls_back_and_stores_only_safe_error_code(tmp_path, mon
     engine.dispose()
 
 
+def test_parser_discards_result_when_account_deletion_starts_mid_job(
+    tmp_path, monkeypatch
+) -> None:
+    engine = _engine()
+    settings = replace(get_settings(), temp_dir=tmp_path)
+    account_id = "10000000-0000-4000-8000-000000000001"
+    job_id = "deleting-account-job"
+    job_dir = tmp_path / job_id
+    job_dir.mkdir()
+    (job_dir / "file-1.pdf").write_bytes(b"private")
+
+    with Session(engine) as db:
+        account = UserAccount(
+            id=account_id,
+            username="deleting-tester",
+            display_name="待删除测试账号",
+            password_hash="test",
+            role="tester",
+            is_active=True,
+        )
+        db.add_all(
+            [
+                account,
+                ReviewJob(
+                    id=job_id,
+                    account_id=account_id,
+                    status="queued",
+                    temp_dir=str(job_dir),
+                    files_json=[{"id": "file-1", "name": "private.pdf", "size": 7}],
+                    expires_at=datetime.now(UTC) + timedelta(minutes=5),
+                ),
+            ]
+        )
+        db.commit()
+        monkeypatch.setattr("app.services.get_settings", lambda: settings)
+
+        def parse_after_deletion_started(*_args, **_kwargs):
+            account.is_active = False
+            account.deletion_requested_at = datetime.now(UTC)
+            db.commit()
+            return ParsedReport(
+                summary={"customer_name": "不应落库", "policy_count": 0},
+                policies=[],
+                schedules=[],
+            )
+
+        monkeypatch.setattr("app.services.parse_pdf", parse_after_deletion_started)
+        with pytest.raises(AccountUnavailableError, match="owner is unavailable"):
+            process_review_job(db, job_id, {"file-1": "password"})
+
+        assert db.get(ReviewJob, job_id) is None
+        assert db.query(Customer).filter_by(account_id=account_id).count() == 0
+        assert not job_dir.exists()
+
+    engine.dispose()
+
+
 def test_readiness_requires_recent_healthy_worker_heartbeat(tmp_path) -> None:
     engine = _engine()
     settings = replace(
@@ -268,5 +327,25 @@ def test_production_readiness_requires_alembic_release_revision(tmp_path) -> Non
         assert ready is False
         assert payload["checks"]["database"] == "ok"
         assert payload["checks"]["schema"] == "error"
+
+        db.execute(text("CREATE TABLE alembic_version (version_num VARCHAR(32) NOT NULL)"))
+        db.execute(
+            text("INSERT INTO alembic_version (version_num) VALUES ('0003_reliability')")
+        )
+        db.commit()
+        payload, ready = readiness_status(db, settings, now=now)
+        assert ready is False
+        assert payload["checks"]["schema"] == "error"
+
+        db.execute(
+            text(
+                "UPDATE alembic_version "
+                "SET version_num = '0004_multi_account'"
+            )
+        )
+        db.commit()
+        payload, ready = readiness_status(db, settings, now=now)
+        assert ready is True
+        assert payload["checks"]["schema"] == "ok"
 
     engine.dispose()

@@ -5,8 +5,10 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 import httpx
+from sqlalchemy.orm import Session
 
 from .config import Settings
+from .models import LEGACY_ADMIN_ID, UserAccount
 
 
 class IntegrationUnavailable(RuntimeError):
@@ -103,11 +105,10 @@ def rank_candidates(
 class HermesConnector(CustomerRepository, ReviewRepository):
     """Adapter for the versioned Hermes contract; disabled until phase-two configuration."""
 
-    def __init__(self, settings: Settings):
-        service_token = settings.hermes_crm_service_token
-        if not settings.hermes_base_url or not service_token:
+    def __init__(self, base_url: str | None, service_token: str | None):
+        if not base_url or not service_token:
             raise IntegrationUnavailable("Hermes 地址或独立 CRM 服务令牌尚未配置")
-        self.base_url = settings.hermes_base_url.rstrip("/")
+        self.base_url = base_url.rstrip("/")
         self.headers = {"Authorization": f"Bearer {service_token}"}
 
     def _request(self, method: str, path: str, **kwargs: Any) -> Any:
@@ -167,7 +168,29 @@ class HermesConnector(CustomerRepository, ReviewRepository):
         self._request("DELETE", f"/reviews/{external_review_id}")
 
 
-def get_connector(settings: Settings) -> HermesConnector:
+def connector_configured(settings: Settings, account: UserAccount) -> bool:
+    if account.id == LEGACY_ADMIN_ID and account.hermes_connector_key == "default":
+        return bool(
+            settings.integration_enabled
+            and settings.hermes_base_url
+            and settings.hermes_crm_service_token
+        )
+    return bool(
+        settings.integration_enabled
+        and account.hermes_connector_key
+        and account.hermes_connector_key in settings.hermes_account_connectors
+    )
+
+
+def get_connector(settings: Settings, db: Session, account_id: str) -> HermesConnector:
     if not settings.integration_enabled:
         raise IntegrationUnavailable("Hermes 集成功能未启用")
-    return HermesConnector(settings)
+    account = db.get(UserAccount, account_id)
+    if not account or not account.hermes_connector_key:
+        raise IntegrationUnavailable("当前账号尚未绑定独立 Hermes 连接")
+    if account.id == LEGACY_ADMIN_ID and account.hermes_connector_key == "default":
+        return HermesConnector(settings.hermes_base_url, settings.hermes_crm_service_token)
+    connector = settings.hermes_account_connectors.get(account.hermes_connector_key)
+    if not connector:
+        raise IntegrationUnavailable("当前账号绑定的 Hermes 连接尚未在服务器配置")
+    return HermesConnector(connector["base_url"], connector["service_token"])

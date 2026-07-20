@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import hmac
 import logging
+import secrets
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from threading import Lock
@@ -26,7 +28,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -38,7 +40,21 @@ from .ai_service import (
     session_answer,
     update_session_answer,
 )
-from .auth import COOKIE_NAME, AuthActor, login, logout, require_auth
+from .auth import (
+    COOKIE_NAME,
+    AdminPrincipal,
+    AuthActor,
+    AuthPrincipal,
+    ensure_admin_account,
+    hash_password,
+    issue_session,
+    login,
+    logout,
+    normalize_username,
+    require_auth,
+    require_principal,
+    verify_password,
+)
 from .config import Settings, get_settings, prepare_runtime_directories
 from .crm_payload import crm_review_payload
 from .db import SessionLocal, create_schema, get_db
@@ -46,11 +62,15 @@ from .health import liveness_status, readiness_status
 from .integrations import (
     CustomerQuery,
     IntegrationUnavailable,
+    connector_configured,
     get_connector,
     rank_candidates,
 )
 from .model_gateway import ModelGatewayError
 from .models import (
+    DELETED_USERNAME_PREFIX,
+    LEGACY_ADMIN_ID,
+    AccountInvitation,
     AgentProfile,
     AIAccessGrant,
     AISession,
@@ -61,10 +81,12 @@ from .models import (
     Review,
     ReviewJob,
     SyncAttempt,
+    UserAccount,
 )
 from .reports import render_encrypted_html, render_long_png, render_pdf
 from .review_domain import normalize_review_data
 from .schemas import (
+    AccountUpdate,
     AgentProfileUpdate,
     AIAnalysisResponse,
     AIAnswer,
@@ -73,7 +95,12 @@ from .schemas import (
     CustomerLinkCreate,
     CustomerResponse,
     ExportRequest,
+    HermesConnectorAssignment,
+    InvitationCreate,
     LoginRequest,
+    PasswordChange,
+    PasswordReset,
+    RegistrationRequest,
     ReviewJobCreated,
     ReviewJobResponse,
     ReviewPatch,
@@ -82,6 +109,8 @@ from .schemas import (
 )
 from .services import (
     create_review_job,
+    expire_account_review_jobs,
+    external_review_ids_requiring_withdrawal,
     process_review_job,
     run_temp_storage_sweeper,
     serialize_review,
@@ -90,14 +119,26 @@ from .services import (
 CONSENT_VERSION = "privacy-v2"
 LOGIN_WINDOW_SECONDS = 10 * 60
 LOGIN_MAX_FAILURES = 5
+LOGIN_MAX_TRACKED_CLIENTS = 10_000
 _login_failures: dict[str, list[float]] = defaultdict(list)
 _login_failure_lock = Lock()
 LOGGER = logging.getLogger("policy-review-api")
 
+
+def _prune_login_failures(now: float) -> None:
+    """Drop expired buckets while the caller holds ``_login_failure_lock``."""
+
+    for client_key, failures in list(_login_failures.items()):
+        recent = [value for value in failures if now - value <= LOGIN_WINDOW_SECONDS]
+        if recent:
+            _login_failures[client_key] = recent
+        else:
+            _login_failures.pop(client_key, None)
+
 try:
     APP_VERSION = package_version("policy-review")
 except PackageNotFoundError:  # pragma: no cover - only for an unpackaged source tree
-    APP_VERSION = "0.6.2"
+    APP_VERSION = "0.6.3"
 
 
 @asynccontextmanager
@@ -107,6 +148,11 @@ async def lifespan(_: FastAPI):
     prepare_runtime_directories(config)
     if config.env != "production":
         create_schema()
+    bootstrap_db = SessionLocal()
+    try:
+        ensure_admin_account(bootstrap_db, config)
+    finally:
+        bootstrap_db.close()
     app.state.upload_slots = asyncio.Semaphore(config.max_upload_concurrency)
     sweeper = asyncio.create_task(run_temp_storage_sweeper(config))
     try:
@@ -239,18 +285,32 @@ def health_ready(
 
 
 @app.get("/api/v1/auth/status")
-def auth_status(request: Request, config: Settings = Depends(get_settings)) -> dict:
+def auth_status(
+    request: Request,
+    config: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+) -> dict:
     authenticated = config.auth_disabled
+    principal = None
     if not authenticated:
         try:
-            require_auth(request, request.cookies.get(COOKIE_NAME), config)
+            principal = require_principal(
+                request, request.cookies.get(COOKIE_NAME), config, db
+            )
             authenticated = True
         except HTTPException:
             authenticated = False
+    elif config.auth_disabled:
+        principal = require_principal(request, None, config, db)
     return {
         "authDisabled": config.auth_disabled,
         "totpRequired": bool(config.totp_secret),
         "authenticated": authenticated,
+        "account": (
+            _account_payload(db.get(UserAccount, principal.account_id), config)
+            if principal
+            else None
+        ),
     }
 
 
@@ -260,27 +320,499 @@ def auth_login(
     response: Response,
     request: Request,
     config: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
 ):
-    client_key = request.client.host if request.client else "unknown"
+    client_ip = request.client.host if request.client else "unknown"
+    # Throttle the client, not an attacker-controlled username. Otherwise one
+    # source can rotate usernames to bypass the cap and create unbounded keys.
+    client_key = client_ip
     now = time.monotonic()
     with _login_failure_lock:
-        recent = [
-            value
-            for value in _login_failures[client_key]
-            if now - value <= LOGIN_WINDOW_SECONDS
-        ]
-        _login_failures[client_key] = recent
+        _prune_login_failures(now)
+        if (
+            client_key not in _login_failures
+            and len(_login_failures) >= LOGIN_MAX_TRACKED_CLIENTS
+        ):
+            raise HTTPException(
+                status_code=429,
+                detail="登录保护正在限流，请稍后重试",
+            )
+        recent = _login_failures[client_key]
         if len(recent) >= LOGIN_MAX_FAILURES:
             raise HTTPException(status_code=429, detail="登录失败次数过多，请十分钟后重试")
     try:
-        login(payload, response, config)
+        principal = login(payload, response, config, db)
     except HTTPException:
         with _login_failure_lock:
             _login_failures[client_key].append(now)
         raise
     with _login_failure_lock:
         _login_failures.pop(client_key, None)
+    account = db.get(UserAccount, principal.account_id)
+    assert account is not None
+    return {"ok": True, "account": _account_payload(account, config)}
+
+
+def _code_hash(value: str) -> str:
+    return hashlib.sha256(value.encode()).hexdigest()
+
+
+def _as_utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=UTC)
+
+
+def _account_payload(account: UserAccount, config: Settings) -> dict:
+    return {
+        "id": account.id,
+        "username": account.username,
+        "displayName": account.display_name,
+        "role": account.role,
+        "hermesConnected": connector_configured(config, account),
+    }
+
+
+def _integration_source(account_id: str) -> str:
+    return "hermes" if account_id == LEGACY_ADMIN_ID else f"hermes:{account_id}"
+
+
+@app.post("/api/v1/auth/register", status_code=201)
+def auth_register(
+    payload: RegistrationRequest,
+    response: Response,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    username = normalize_username(payload.username)
+    if username.startswith(DELETED_USERNAME_PREFIX):
+        raise HTTPException(status_code=400, detail="该账号名前缀由系统保留")
+    recovery_key = secrets.token_urlsafe(32)
+    invitation = db.query(AccountInvitation).filter_by(
+        code_hash=_code_hash(payload.invitation_code)
+    ).one_or_none()
+    now = datetime.now(UTC)
+    if (
+        not invitation
+        or invitation.purpose != "register"
+        or invitation.revoked_at
+        or invitation.used_at
+        or _as_utc(invitation.expires_at) < now
+    ):
+        raise HTTPException(status_code=400, detail="邀请码无效、已使用或已经过期")
+    account = UserAccount(
+        username=username,
+        display_name=payload.display_name.strip(),
+        password_hash=hash_password(payload.password),
+        recovery_key_hash=_code_hash(recovery_key),
+        role="tester",
+        is_active=True,
+        created_by_id=invitation.created_by_id,
+    )
+    db.add(account)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="该账号名已被使用") from exc
+    claimed = db.execute(
+        update(AccountInvitation)
+        .where(
+            AccountInvitation.id == invitation.id,
+            AccountInvitation.purpose == "register",
+            AccountInvitation.used_at.is_(None),
+            AccountInvitation.revoked_at.is_(None),
+            AccountInvitation.expires_at >= now,
+        )
+        .values(used_at=now, used_by_id=account.id)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="邀请码无效、已使用或已经过期")
+    db.add(
+        AuditEvent(
+            account_id=account.id,
+            event_type="account.registered",
+            actor=account.username,
+            entity_id=account.id,
+            payload_json={"invitation_id": invitation.id},
+        )
+    )
+    db.commit()
+    db.refresh(account)
+    issue_session(account, response, config)
+    return {
+        "ok": True,
+        "account": _account_payload(account, config),
+        # Shown once to the tester. Only its hash is retained; administrators
+        # never receive it and therefore cannot use an admin-created reset link
+        # to impersonate the account.
+        "recoveryKey": recovery_key,
+    }
+
+
+@app.get("/api/v1/admin/accounts")
+def admin_accounts(_: AdminPrincipal, db: Session = Depends(get_db)):
+    accounts = db.query(UserAccount).order_by(UserAccount.created_at.desc()).all()
+    return [
+        {
+            "id": item.id,
+            "username": item.username,
+            "displayName": item.display_name,
+            "role": item.role,
+            "isActive": item.is_active,
+            "createdAt": item.created_at,
+            "lastLoginAt": item.last_login_at,
+            "deletionRequestedAt": item.deletion_requested_at,
+            "deletedAt": item.deleted_at,
+            "hermesConnectorKey": item.hermes_connector_key,
+            "hermesConnected": connector_configured(get_settings(), item),
+            "customerCount": db.query(Customer).filter_by(account_id=item.id).count(),
+        }
+        for item in accounts
+    ]
+
+
+@app.patch("/api/v1/admin/accounts/{account_id}")
+def admin_update_account(
+    account_id: str,
+    payload: AccountUpdate,
+    admin: AdminPrincipal,
+    db: Session = Depends(get_db),
+):
+    account = db.get(UserAccount, account_id)
+    if not account or account.deleted_at:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    if account.role == "admin" or account.id == admin.account_id:
+        raise HTTPException(status_code=409, detail="不能停用管理员账号")
+    if account.deletion_requested_at:
+        raise HTTPException(status_code=409, detail="账号正在删除，不能重新启用或修改状态")
+    if account.is_active != payload.is_active:
+        account.is_active = payload.is_active
+        account.session_version += 1
+    db.add(
+        AuditEvent(
+            account_id=admin.account_id,
+            event_type="account.enabled" if payload.is_active else "account.disabled",
+            actor=admin.username,
+            entity_id=account.id,
+            payload_json={},
+        )
+    )
+    db.commit()
+    return {"id": account.id, "isActive": account.is_active}
+
+
+@app.get("/api/v1/admin/hermes-connectors")
+def admin_hermes_connectors(
+    _: AdminPrincipal,
+    config: Settings = Depends(get_settings),
+):
+    rows = [
+        {
+            "key": key,
+            "configured": True,
+            "kind": "account",
+        }
+        for key in sorted(config.hermes_account_connectors)
+    ]
+    if config.hermes_base_url and config.hermes_crm_service_token:
+        rows.insert(0, {"key": "default", "configured": True, "kind": "legacy-admin"})
+    return rows
+
+
+@app.put("/api/v1/admin/accounts/{account_id}/hermes-connector")
+def admin_assign_hermes_connector(
+    account_id: str,
+    payload: HermesConnectorAssignment,
+    admin: AdminPrincipal,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    account = db.get(UserAccount, account_id)
+    if not account or account.deleted_at:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    connector_key = payload.connector_key.strip() if payload.connector_key else None
+    if account.role == "admin" and connector_key not in {None, "default"}:
+        raise HTTPException(status_code=409, detail="旧管理员账号只能使用服务器默认 Hermes")
+    if account.role != "admin" and connector_key == "default":
+        raise HTTPException(status_code=409, detail="默认 Hermes 只属于管理员，不能分配给其他账号")
+    if (
+        connector_key
+        and connector_key != "default"
+        and connector_key not in config.hermes_account_connectors
+    ):
+        raise HTTPException(status_code=404, detail="该 Hermes 连接尚未在服务器安全配置文件中定义")
+    if connector_key:
+        already_assigned = (
+            db.query(UserAccount)
+            .filter(
+                UserAccount.hermes_connector_key == connector_key,
+                UserAccount.id != account.id,
+                UserAccount.deleted_at.is_(None),
+            )
+            .first()
+        )
+        if already_assigned:
+            raise HTTPException(
+                status_code=409,
+                detail="该 Hermes 连接已分配给其他账号，不能共享",
+            )
+    source = _integration_source(account.id)
+    active_link = (
+        db.query(IntegrationLink)
+        .join(Customer, Customer.id == IntegrationLink.customer_id)
+        .filter(
+            Customer.account_id == account.id,
+            IntegrationLink.source_system == source,
+        )
+        .first()
+    )
+    if active_link and connector_key != account.hermes_connector_key:
+        raise HTTPException(status_code=409, detail="请先撤回并解除该账号现有 Hermes 客户关联")
+    account.hermes_connector_key = connector_key
+    db.add(
+        AuditEvent(
+            account_id=admin.account_id,
+            event_type="account.hermes_connector.assigned",
+            actor=admin.username,
+            entity_id=account.id,
+            payload_json={"connector_key": connector_key},
+        )
+    )
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(
+            status_code=409,
+            detail="该 Hermes 连接已分配给其他账号，不能共享",
+        ) from exc
+    return {
+        "accountId": account.id,
+        "connectorKey": connector_key,
+        "hermesConnected": connector_configured(config, account),
+    }
+
+
+@app.get("/api/v1/admin/invitations")
+def admin_invitations(_: AdminPrincipal, db: Session = Depends(get_db)):
+    rows = db.query(AccountInvitation).order_by(AccountInvitation.created_at.desc()).all()
+    return [
+        {
+            "id": item.id,
+            "label": item.label,
+            "expiresAt": item.expires_at,
+            "usedAt": item.used_at,
+            "revokedAt": item.revoked_at,
+            "status": (
+                "revoked"
+                if item.revoked_at
+                else "used"
+                if item.used_at
+                else "expired"
+                if _as_utc(item.expires_at) < datetime.now(UTC)
+                else "active"
+            ),
+        }
+        for item in rows
+    ]
+
+
+@app.post("/api/v1/admin/invitations", status_code=201)
+def admin_create_invitation(
+    payload: InvitationCreate,
+    admin: AdminPrincipal,
+    db: Session = Depends(get_db),
+):
+    code = secrets.token_urlsafe(32)
+    invitation = AccountInvitation(
+        code_hash=_code_hash(code),
+        purpose="register",
+        label=payload.label.strip() if payload.label else None,
+        created_by_id=admin.account_id,
+        expires_at=datetime.now(UTC) + timedelta(days=payload.expires_in_days),
+    )
+    db.add(invitation)
+    db.add(
+        AuditEvent(
+            account_id=admin.account_id,
+            event_type="account.invitation.created",
+            actor=admin.username,
+            entity_id=invitation.id,
+            payload_json={"expires_at": invitation.expires_at.isoformat()},
+        )
+    )
+    db.commit()
+    db.refresh(invitation)
+    return {
+        "id": invitation.id,
+        "invitationCode": code,
+        "expiresAt": invitation.expires_at,
+        "registrationUrl": f"/#invite={code}",
+    }
+
+
+@app.delete("/api/v1/admin/invitations/{invitation_id}")
+def admin_revoke_invitation(
+    invitation_id: str,
+    admin: AdminPrincipal,
+    db: Session = Depends(get_db),
+):
+    invitation = db.get(AccountInvitation, invitation_id)
+    if not invitation:
+        raise HTTPException(status_code=404, detail="邀请码不存在")
+    if not invitation.used_at:
+        invitation.revoked_at = datetime.now(UTC)
+    db.add(
+        AuditEvent(
+            account_id=admin.account_id,
+            event_type="account.invitation.revoked",
+            actor=admin.username,
+            entity_id=invitation.id,
+            payload_json={},
+        )
+    )
+    db.commit()
     return {"ok": True}
+
+
+@app.post("/api/v1/auth/change-password")
+def auth_change_password(
+    payload: PasswordChange,
+    response: Response,
+    principal: AuthPrincipal,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    if principal.is_admin:
+        raise HTTPException(
+            status_code=409,
+            detail="管理员密码由服务器 APP_ADMIN_PASSWORD 管理，请在服务器修改",
+        )
+    account = db.get(UserAccount, principal.account_id)
+    if not account or not verify_password(payload.current_password, account.password_hash):
+        raise HTTPException(status_code=401, detail="当前密码错误")
+    account.password_hash = hash_password(payload.new_password)
+    account.session_version += 1
+    db.add(
+        AuditEvent(
+            account_id=account.id,
+            event_type="account.password.changed",
+            actor=account.username,
+            entity_id=account.id,
+            payload_json={},
+        )
+    )
+    db.commit()
+    issue_session(account, response, config)
+    return {"ok": True}
+
+
+@app.post("/api/v1/auth/reset-password")
+def auth_reset_password(
+    payload: PasswordReset,
+    response: Response,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    now = datetime.now(UTC)
+    invitation = db.query(AccountInvitation).filter_by(
+        code_hash=_code_hash(payload.reset_code), purpose="password_reset"
+    ).one_or_none()
+    if (
+        not invitation
+        or not invitation.target_account_id
+        or invitation.revoked_at
+        or invitation.used_at
+        or _as_utc(invitation.expires_at) < now
+    ):
+        raise HTTPException(status_code=400, detail="重置链接无效、已使用或已经过期")
+    account = db.get(UserAccount, invitation.target_account_id)
+    if not account or not account.is_active or account.deleted_at:
+        raise HTTPException(status_code=400, detail="重置链接无效、已使用或已经过期")
+    if not account.recovery_key_hash or not hmac.compare_digest(
+        account.recovery_key_hash,
+        _code_hash(payload.recovery_key),
+    ):
+        raise HTTPException(status_code=400, detail="恢复密钥不正确")
+    claimed = db.execute(
+        update(AccountInvitation)
+        .where(
+            AccountInvitation.id == invitation.id,
+            AccountInvitation.purpose == "password_reset",
+            AccountInvitation.used_at.is_(None),
+            AccountInvitation.revoked_at.is_(None),
+            AccountInvitation.expires_at >= now,
+        )
+        .values(used_at=now, used_by_id=account.id)
+        .execution_options(synchronize_session=False)
+    ).rowcount
+    if claimed != 1:
+        db.rollback()
+        raise HTTPException(status_code=400, detail="重置链接无效、已使用或已经过期")
+    account.password_hash = hash_password(payload.new_password)
+    account.session_version += 1
+    db.add(
+        AuditEvent(
+            account_id=account.id,
+            event_type="account.password.reset",
+            actor=account.username,
+            entity_id=account.id,
+            payload_json={"invitation_id": invitation.id},
+        )
+    )
+    db.commit()
+    issue_session(account, response, config)
+    return {"ok": True}
+
+
+@app.post("/api/v1/admin/accounts/{account_id}/password-reset", status_code=201)
+def admin_create_password_reset(
+    account_id: str,
+    admin: AdminPrincipal,
+    db: Session = Depends(get_db),
+):
+    account = db.get(UserAccount, account_id)
+    if not account or account.role != "tester" or account.deleted_at:
+        raise HTTPException(status_code=404, detail="测试账号不存在")
+    if not account.is_active or account.deletion_requested_at:
+        raise HTTPException(status_code=409, detail="请先启用账号，再生成密码重置链接")
+    now = datetime.now(UTC)
+    db.execute(
+        update(AccountInvitation)
+        .where(
+            AccountInvitation.purpose == "password_reset",
+            AccountInvitation.target_account_id == account.id,
+            AccountInvitation.used_at.is_(None),
+            AccountInvitation.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    code = secrets.token_urlsafe(32)
+    invitation = AccountInvitation(
+        code_hash=_code_hash(code),
+        purpose="password_reset",
+        label=f"重置 {account.display_name}",
+        created_by_id=admin.account_id,
+        target_account_id=account.id,
+        expires_at=now + timedelta(hours=24),
+    )
+    db.add(invitation)
+    db.add(
+        AuditEvent(
+            account_id=admin.account_id,
+            event_type="account.password_reset.created",
+            actor=admin.username,
+            entity_id=account.id,
+            payload_json={"expires_at": invitation.expires_at.isoformat()},
+        )
+    )
+    db.commit()
+    return {
+        "id": invitation.id,
+        "expiresAt": invitation.expires_at,
+        "resetUrl": f"/#reset={code}",
+    }
 
 
 @app.post("/api/v1/auth/logout")
@@ -302,12 +834,19 @@ def _ai_status(db: Session, actor: str, config: Settings) -> dict:
     }
 
 
+def _require_ai_admin(principal) -> None:
+    if not principal.is_admin:
+        raise HTTPException(status_code=403, detail="测试账号未开通 AI 解读")
+
+
 @app.get("/api/v1/ai/status", dependencies=[Depends(require_auth)])
 def ai_status(
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
+    _require_ai_admin(principal)
     return _ai_status(db, actor, config)
 
 
@@ -315,12 +854,14 @@ def ai_status(
 def activate_ai_license(
     payload: AILicenseActivate,
     actor: AuthActor,
+    admin: AdminPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
     if not config.ai_enabled or not config.ai_license_secret:
         raise HTTPException(status_code=503, detail="AI 解读服务尚未配置")
-    if not hmac.compare_digest(actor, config.admin_username) or not hmac.compare_digest(
+    configured_admin = normalize_username(config.admin_username)
+    if not hmac.compare_digest(actor, configured_admin) or not hmac.compare_digest(
         payload.current_password, config.admin_password
     ):
         raise HTTPException(status_code=401, detail="当前登录密码错误")
@@ -328,14 +869,20 @@ def activate_ai_license(
         claims = verify_license_key(payload.license_key, config.ai_license_secret)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if claims.username and not hmac.compare_digest(claims.username, actor):
+    if claims.username and not hmac.compare_digest(
+        normalize_username(claims.username), actor
+    ):
         raise HTTPException(status_code=403, detail="该授权 Key 不属于当前登录账号")
     entitlements = sorted(set(claims.entitlements) & config.ai_entitlements)
     if not entitlements:
         raise HTTPException(status_code=403, detail="该授权 Key 不包含 AI 解读权限")
     existing = db.query(AIAccessGrant).filter_by(license_id=claims.license_id).one_or_none()
-    if existing and existing.username != actor:
+    if existing and not hmac.compare_digest(normalize_username(existing.username), actor):
         raise HTTPException(status_code=409, detail="该授权 Key 已绑定其他账号")
+    if existing:
+        # v0.6.2 stored the configured administrator username verbatim.
+        # Canonicalize the owner once the same license is used after upgrade.
+        existing.username = actor
     grant = existing or AIAccessGrant(
         license_id=claims.license_id,
         key_fingerprint=fingerprint(payload.license_key),
@@ -351,6 +898,7 @@ def activate_ai_license(
     db.add(grant)
     db.add(
         AuditEvent(
+            account_id=admin.account_id,
             event_type="ai.license.activated",
             actor=actor,
             entity_id=grant.id,
@@ -372,6 +920,7 @@ def activate_ai_license(
 )
 def upload_review_job(
     files: list[UploadFile],
+    principal: AuthPrincipal,
     consent: str | None = Header(default=None, alias="X-Policy-Review-Consent"),
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
@@ -381,7 +930,7 @@ def upload_review_job(
     if not files:
         raise HTTPException(status_code=400, detail="至少上传一份 PDF")
     try:
-        job = create_review_job(db, files, config)
+        job = create_review_job(db, files, config, principal.account_id)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"id": job.id, "status": job.status, "files": job.files_json}
@@ -396,9 +945,10 @@ def unlock_review_job(
     job_id: str,
     payload: UnlockRequest,
     background: BackgroundTasks,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
 ):
-    job = db.get(ReviewJob, job_id)
+    job = db.query(ReviewJob).filter_by(id=job_id, account_id=principal.account_id).one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在")
     expected = {item["id"] for item in job.files_json}
@@ -406,7 +956,11 @@ def unlock_review_job(
         raise HTTPException(status_code=400, detail="请为每份 PDF 提供密码")
     claimed = db.execute(
         update(ReviewJob)
-        .where(ReviewJob.id == job_id, ReviewJob.status == "awaiting_password")
+        .where(
+            ReviewJob.id == job_id,
+            ReviewJob.account_id == principal.account_id,
+            ReviewJob.status == "awaiting_password",
+        )
         .values(status="queued", progress=5, message="密码已接收，等待解析", error=None)
     ).rowcount
     db.commit()
@@ -423,8 +977,10 @@ def unlock_review_job(
     response_model=ReviewJobResponse,
     dependencies=[Depends(require_auth)],
 )
-def get_review_job(job_id: str, db: Session = Depends(get_db)):
-    job = db.get(ReviewJob, job_id)
+def get_review_job(
+    job_id: str, principal: AuthPrincipal, db: Session = Depends(get_db)
+):
+    job = db.query(ReviewJob).filter_by(id=job_id, account_id=principal.account_id).one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在")
     return job
@@ -435,8 +991,14 @@ def get_review_job(job_id: str, db: Session = Depends(get_db)):
     response_model=list[ReviewResponse],
     dependencies=[Depends(require_auth)],
 )
-def list_reviews(db: Session = Depends(get_db)):
-    reviews = db.query(Review).order_by(Review.created_at.desc()).all()
+def list_reviews(principal: AuthPrincipal, db: Session = Depends(get_db)):
+    reviews = (
+        db.query(Review)
+        .join(Customer, Customer.id == Review.customer_id)
+        .filter(Customer.account_id == principal.account_id)
+        .order_by(Review.created_at.desc())
+        .all()
+    )
     return [serialize_review(review) for review in reviews]
 
 
@@ -445,11 +1007,28 @@ def list_reviews(db: Session = Depends(get_db)):
     response_model=ReviewResponse,
     dependencies=[Depends(require_auth)],
 )
-def get_review(review_id: str, db: Session = Depends(get_db)):
-    review = db.get(Review, review_id)
+def get_review(review_id: str, principal: AuthPrincipal, db: Session = Depends(get_db)):
+    review = _owned_review(db, review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
     return serialize_review(review)
+
+
+def _owned_review(
+    db: Session,
+    review_id: str,
+    principal,
+    *,
+    for_update: bool = False,
+) -> Review | None:
+    query = (
+        db.query(Review)
+        .join(Customer, Customer.id == Review.customer_id)
+        .filter(Review.id == review_id, Customer.account_id == principal.account_id)
+    )
+    if for_update:
+        query = query.with_for_update()
+    return query.one_or_none()
 
 
 def _require_if_match(review: Review, value: str | None) -> None:
@@ -476,11 +1055,14 @@ def patch_review(
     review_id: str,
     payload: ReviewPatch,
     actor: AuthActor,
+    principal: AuthPrincipal,
     if_match: str | None = Header(default=None, alias="If-Match"),
     db: Session = Depends(get_db),
 ):
-    review = db.query(Review).filter_by(id=review_id).with_for_update().one_or_none()
-    if not review or review.status != "draft":
+    review = _owned_review(db, review_id, principal, for_update=True)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    if review.status != "draft":
         raise HTTPException(status_code=409, detail="只能修改待确认的检视")
     values = payload.model_dump(exclude_unset=True, mode="json")
     requested_revision = values.pop("revision", None)
@@ -513,6 +1095,7 @@ def patch_review(
     review.revision += 1
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="review.draft.updated",
             actor=actor,
             entity_id=review.id,
@@ -533,11 +1116,14 @@ def resolve_review_issue(
     review_id: str,
     issue_index: int,
     actor: AuthActor,
+    principal: AuthPrincipal,
     if_match: str | None = Header(default=None, alias="If-Match"),
     db: Session = Depends(get_db),
 ):
-    review = db.query(Review).filter_by(id=review_id).with_for_update().one_or_none()
-    if not review or review.status != "draft":
+    review = _owned_review(db, review_id, principal, for_update=True)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    if review.status != "draft":
         raise HTTPException(status_code=409, detail="只能处理待确认检视的问题")
     _require_if_match(review, if_match)
     issues = list(review.issues_json)
@@ -548,6 +1134,7 @@ def resolve_review_issue(
     review.revision += 1
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="review.issue.resolved",
             actor=actor,
             entity_id=review.id,
@@ -571,10 +1158,11 @@ def resolve_review_issue(
 def confirm_review(
     review_id: str,
     actor: AuthActor,
+    principal: AuthPrincipal,
     if_match: str | None = Header(default=None, alias="If-Match"),
     db: Session = Depends(get_db),
 ):
-    review = db.query(Review).filter_by(id=review_id).with_for_update().one_or_none()
+    review = _owned_review(db, review_id, principal, for_update=True)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
     if review.status != "draft":
@@ -603,6 +1191,7 @@ def confirm_review(
     review.revision += 1
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="review.snapshot.confirmed",
             actor=actor,
             entity_id=review.id,
@@ -633,10 +1222,13 @@ def _require_ai_grant(db: Session, actor: str, config: Settings) -> AIAccessGran
     response_model=AIAnalysisResponse | None,
     dependencies=[Depends(require_auth)],
 )
-def get_ai_analysis(review_id: str, db: Session = Depends(get_db)):
-    review = db.get(Review, review_id)
+def get_ai_analysis(
+    review_id: str, principal: AuthPrincipal, db: Session = Depends(get_db)
+):
+    review = _owned_review(db, review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
+    _require_ai_admin(principal)
     session = (
         db.query(AISession)
         .filter_by(review_id=review.id, snapshot_id=review.snapshot_id)
@@ -654,11 +1246,15 @@ def get_ai_analysis(review_id: str, db: Session = Depends(get_db)):
 def create_ai_analysis(
     review_id: str,
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
-    review = db.get(Review, review_id)
-    if not review or review.status != "confirmed" or not review.snapshot_id:
+    review = _owned_review(db, review_id, principal)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    _require_ai_admin(principal)
+    if review.status != "confirmed" or not review.snapshot_id:
         raise HTTPException(status_code=409, detail="请先完成人工校验并确认审核快照")
     _require_ai_grant(db, actor, config)
     try:
@@ -667,6 +1263,7 @@ def create_ai_analysis(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="ai.analysis.generated",
             actor=actor,
             entity_id=review.id,
@@ -692,17 +1289,22 @@ def edit_ai_analysis(
     session_id: str,
     payload: AIAnswer,
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
     _require_ai_grant(db, actor, config)
     session = _get_ai_session(db, session_id)
-    review = db.get(Review, session.review_id)
-    if not review or session.snapshot_id != review.snapshot_id:
+    review = _owned_review(db, session.review_id, principal)
+    if not review:
+        raise HTTPException(status_code=404, detail="AI 解读不存在")
+    _require_ai_admin(principal)
+    if session.snapshot_id != review.snapshot_id:
         raise HTTPException(status_code=409, detail="该 AI 草稿不属于当前审核快照")
     update_session_answer(session, payload, actor)
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="ai.analysis.edited",
             actor=actor,
             entity_id=review.id,
@@ -722,13 +1324,17 @@ def edit_ai_analysis(
 def approve_ai_analysis(
     session_id: str,
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
     _require_ai_grant(db, actor, config)
     session = _get_ai_session(db, session_id)
-    review = db.get(Review, session.review_id)
-    if not review or review.status != "confirmed" or session.snapshot_id != review.snapshot_id:
+    review = _owned_review(db, session.review_id, principal)
+    if not review:
+        raise HTTPException(status_code=404, detail="AI 解读不存在")
+    _require_ai_admin(principal)
+    if review.status != "confirmed" or session.snapshot_id != review.snapshot_id:
         raise HTTPException(status_code=409, detail="只能确认当前已发布审核快照的 AI 解读")
     session_answer(session)
     for other in db.query(AISession).filter_by(review_id=review.id).all():
@@ -742,6 +1348,7 @@ def approve_ai_analysis(
     session.updated_at = session.approved_at
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="ai.analysis.approved",
             actor=actor,
             entity_id=review.id,
@@ -765,14 +1372,15 @@ def export_review(
     review_id: str,
     payload: ExportRequest,
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
 ):
-    review = db.get(Review, review_id)
+    review = _owned_review(db, review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
     if review.status != "confirmed":
         raise HTTPException(status_code=409, detail="请先完成人工确认再导出")
-    profile = db.get(AgentProfile, 1)
+    profile = db.query(AgentProfile).filter_by(account_id=principal.account_id).one_or_none()
     if payload.format == "pdf":
         content = render_pdf(review, profile, payload.password)
         media_type, suffix = "application/pdf", "pdf"
@@ -789,6 +1397,7 @@ def export_review(
         media_type, suffix = "text/html; charset=utf-8", "html"
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="review.report.generated",
             actor=actor,
             entity_id=review.id,
@@ -808,8 +1417,13 @@ def export_review(
     response_model=list[CustomerResponse],
     dependencies=[Depends(require_auth)],
 )
-def list_customers(db: Session = Depends(get_db)):
-    return db.query(Customer).order_by(Customer.created_at.desc()).all()
+def list_customers(principal: AuthPrincipal, db: Session = Depends(get_db)):
+    return (
+        db.query(Customer)
+        .filter_by(account_id=principal.account_id)
+        .order_by(Customer.created_at.desc())
+        .all()
+    )
 
 
 def _deletion_response(job: DeletionJob) -> dict:
@@ -826,25 +1440,23 @@ def _deletion_response(job: DeletionJob) -> dict:
     }
 
 
-@app.delete(
-    "/api/v1/customers/{customer_id}",
-    status_code=202,
-    dependencies=[Depends(require_auth)],
-)
-def delete_customer(customer_id: str, actor: AuthActor, db: Session = Depends(get_db)):
-    customer = db.get(Customer, customer_id)
-    if not customer:
-        raise HTTPException(status_code=404, detail="客户不存在")
+def _queue_customer_deletion(
+    db: Session,
+    customer: Customer,
+    *,
+    account_id: str,
+    requested_by: str,
+) -> DeletionJob:
     existing_job = (
         db.query(DeletionJob)
         .filter(
-            DeletionJob.customer_id == customer_id,
+            DeletionJob.customer_id == customer.id,
             DeletionJob.status.in_(("pending", "syncing", "needs_attention")),
         )
         .one_or_none()
     )
     if existing_job:
-        return _deletion_response(existing_job)
+        return existing_job
     reviews = db.query(Review).filter_by(customer_id=customer.id).all()
     review_ids = [review.id for review in reviews]
     attempts = (
@@ -852,25 +1464,21 @@ def delete_customer(customer_id: str, actor: AuthActor, db: Session = Depends(ge
         if review_ids
         else []
     )
-    external_review_ids = sorted(
-        {
-            attempt.external_review_id
-            for attempt in attempts
-            if attempt.external_review_id and attempt.status != "withdrawn"
-        }
-    )
+    external_review_ids = external_review_ids_requiring_withdrawal(reviews, attempts)
     job = DeletionJob(
+        account_id=account_id,
         customer_id=customer.id,
-        requested_by=actor,
+        requested_by=requested_by,
         status="pending",
-        external_review_ids_json=external_review_ids,
+        external_review_ids_json=sorted(external_review_ids),
     )
     db.add(job)
     db.flush()
     db.add(
         AuditEvent(
+            account_id=account_id,
             event_type="review.customer.deletion.requested",
-            actor=actor,
+            actor=requested_by,
             entity_id=customer.id,
             payload_json={
                 "deletion_job_id": job.id,
@@ -878,27 +1486,163 @@ def delete_customer(customer_id: str, actor: AuthActor, db: Session = Depends(ge
             },
         )
     )
+    return job
+
+
+@app.delete(
+    "/api/v1/customers/{customer_id}",
+    status_code=202,
+    dependencies=[Depends(require_auth)],
+)
+def delete_customer(
+    customer_id: str,
+    actor: AuthActor,
+    principal: AuthPrincipal,
+    db: Session = Depends(get_db),
+):
+    customer = (
+        db.query(Customer)
+        .filter_by(id=customer_id, account_id=principal.account_id)
+        .one_or_none()
+    )
+    if not customer:
+        raise HTTPException(status_code=404, detail="客户不存在")
+    job = _queue_customer_deletion(
+        db,
+        customer,
+        account_id=principal.account_id,
+        requested_by=actor,
+    )
     db.commit()
     db.refresh(job)
     return _deletion_response(job)
+
+
+def _request_account_deletion(
+    account: UserAccount,
+    *,
+    requested_by: str,
+    audit_account_id: str,
+    db: Session,
+    config: Settings,
+) -> dict:
+    account = db.execute(
+        select(UserAccount)
+        .where(UserAccount.id == account.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    ).scalar_one_or_none()
+    if account is None:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    if account.role == "admin":
+        raise HTTPException(status_code=409, detail="管理员账号不能通过此入口删除")
+    if account.deleted_at:
+        return {"status": "completed", "accountId": account.id, "deletionJobs": []}
+    now = datetime.now(UTC)
+    account.is_active = False
+    account.session_version += 1
+    account.deletion_requested_at = account.deletion_requested_at or now
+    upload_cleanup = expire_account_review_jobs(db, account.id, config)
+    jobs = [
+        _queue_customer_deletion(
+            db,
+            customer,
+            account_id=account.id,
+            requested_by=requested_by,
+        )
+        for customer in db.query(Customer).filter_by(account_id=account.id).all()
+    ]
+    db.execute(
+        update(AccountInvitation)
+        .where(
+            AccountInvitation.target_account_id == account.id,
+            AccountInvitation.used_at.is_(None),
+            AccountInvitation.revoked_at.is_(None),
+        )
+        .values(revoked_at=now)
+    )
+    db.add(
+        AuditEvent(
+            account_id=audit_account_id,
+            event_type="account.deletion.requested",
+            actor=requested_by,
+            entity_id=account.id,
+            payload_json={
+                "customer_count": len(jobs),
+                "upload_cleanup": upload_cleanup,
+            },
+        )
+    )
+    db.commit()
+    return {
+        "status": "pending",
+        "accountId": account.id,
+        "deletionJobs": [job.id for job in jobs],
+        "uploadCleanup": upload_cleanup,
+    }
+
+
+@app.delete("/api/v1/account", status_code=202)
+def delete_own_account(
+    principal: AuthPrincipal,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    account = db.get(UserAccount, principal.account_id)
+    if not account:
+        raise HTTPException(status_code=404, detail="账号不存在")
+    return _request_account_deletion(
+        account,
+        requested_by=principal.username,
+        audit_account_id=principal.account_id,
+        db=db,
+        config=config,
+    )
+
+
+@app.delete("/api/v1/admin/accounts/{account_id}", status_code=202)
+def admin_delete_account(
+    account_id: str,
+    admin: AdminPrincipal,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    account = db.get(UserAccount, account_id)
+    if not account or account.role not in {"tester", "deleted"}:
+        raise HTTPException(status_code=404, detail="测试账号不存在")
+    return _request_account_deletion(
+        account,
+        requested_by=admin.username,
+        audit_account_id=admin.account_id,
+        db=db,
+        config=config,
+    )
 
 
 @app.get(
     "/api/v1/customer-deletions/{deletion_job_id}",
     dependencies=[Depends(require_auth)],
 )
-def customer_deletion_status(deletion_job_id: str, db: Session = Depends(get_db)):
-    job = db.get(DeletionJob, deletion_job_id)
+def customer_deletion_status(
+    deletion_job_id: str,
+    principal: AuthPrincipal,
+    db: Session = Depends(get_db),
+):
+    job = (
+        db.query(DeletionJob)
+        .filter_by(id=deletion_job_id, account_id=principal.account_id)
+        .one_or_none()
+    )
     if not job:
         raise HTTPException(status_code=404, detail="删除任务不存在")
     return _deletion_response(job)
 
 
 @app.get("/api/v1/agent-profile", dependencies=[Depends(require_auth)])
-def get_agent_profile(db: Session = Depends(get_db)):
-    profile = db.get(AgentProfile, 1)
+def get_agent_profile(principal: AuthPrincipal, db: Session = Depends(get_db)):
+    profile = db.query(AgentProfile).filter_by(account_id=principal.account_id).one_or_none()
     if not profile:
-        profile = AgentProfile(id=1)
+        profile = AgentProfile(account_id=principal.account_id)
         db.add(profile)
         db.commit()
         db.refresh(profile)
@@ -907,32 +1651,43 @@ def get_agent_profile(db: Session = Depends(get_db)):
 
 @app.put("/api/v1/agent-profile", dependencies=[Depends(require_auth)])
 def update_agent_profile(
-    payload: AgentProfileUpdate, actor: AuthActor, db: Session = Depends(get_db)
+    payload: AgentProfileUpdate,
+    actor: AuthActor,
+    principal: AuthPrincipal,
+    db: Session = Depends(get_db),
 ):
-    profile = db.get(AgentProfile, 1) or AgentProfile(id=1)
+    profile = db.query(AgentProfile).filter_by(account_id=principal.account_id).one_or_none()
+    profile = profile or AgentProfile(account_id=principal.account_id)
     for key, value in payload.model_dump().items():
         setattr(profile, key, value)
     db.add(profile)
-    db.add(AuditEvent(event_type="agent.profile.updated", actor=actor, entity_id="1"))
+    db.add(
+        AuditEvent(
+            account_id=principal.account_id,
+            event_type="agent.profile.updated",
+            actor=actor,
+            entity_id=principal.account_id,
+        )
+    )
     db.commit()
     db.refresh(profile)
     return profile
 
 
-def _connector(config: Settings):
+def _connector(config: Settings, db: Session, principal):
     try:
-        return get_connector(config)
+        return get_connector(config, db, principal.account_id)
     except IntegrationUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
 
 
 def _refresh_external_sync_status(
-    attempt: SyncAttempt | None, config: Settings, db: Session
+    attempt: SyncAttempt | None, config: Settings, db: Session, principal
 ) -> None:
     if not attempt or not attempt.external_review_id:
         return
     try:
-        connector = _connector(config)
+        connector = _connector(config, db, principal)
         if hasattr(connector, "get_sync_details"):
             details = connector.get_sync_details(attempt.external_review_id)
             attempt.file_status = details.file_status
@@ -967,17 +1722,23 @@ def _refresh_external_sync_status(
 )
 def review_customer_link(
     review_id: str,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
-    review = db.get(Review, review_id)
+    review = _owned_review(db, review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
-    link = db.query(IntegrationLink).filter_by(customer_id=review.customer_id).one_or_none()
+    link = db.query(IntegrationLink).filter_by(
+        customer_id=review.customer_id,
+        source_system=_integration_source(principal.account_id),
+    ).one_or_none()
     attempt = db.query(SyncAttempt).filter_by(review_id=review.id).one_or_none()
-    _refresh_external_sync_status(attempt, config, db)
+    _refresh_external_sync_status(attempt, config, db, principal)
     return {
-        "enabled": config.integration_enabled,
+        "enabled": connector_configured(
+            config, db.get(UserAccount, principal.account_id)
+        ),
         "linked": bool(link),
         "externalCustomerId": link.external_customer_id if link else None,
         "confirmedBy": link.confirmed_by if link else None,
@@ -989,17 +1750,20 @@ def review_customer_link(
 @app.get(
     "/api/v1/integrations/customer-candidates",
     dependencies=[Depends(require_auth)],
+    deprecated=True,
 )
 def integration_customer_candidates(
+    principal: AuthPrincipal,
     name: str = Query(min_length=1, max_length=120),
     phone_suffix: str | None = Query(default=None, min_length=4, max_length=4),
     birth_date: str | None = None,
     id_suffix: str | None = Query(default=None, min_length=4, max_length=4),
+    db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
     query = CustomerQuery(name, phone_suffix, birth_date, id_suffix)
     try:
-        candidates = _connector(config).search_candidates(query)
+        candidates = _connector(config, db, principal).search_candidates(query)
     except IntegrationUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return [
@@ -1014,13 +1778,15 @@ def integration_customer_candidates(
 )
 def integration_customer_candidates_post(
     payload: CustomerCandidateQuery,
+    principal: AuthPrincipal,
+    db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
     query = CustomerQuery(
         payload.name, payload.phone_suffix, payload.birth_date, payload.id_suffix
     )
     try:
-        candidates = _connector(config).search_candidates(query)
+        candidates = _connector(config, db, principal).search_candidates(query)
     except IntegrationUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     return [
@@ -1036,20 +1802,28 @@ def integration_customer_candidates_post(
 def create_customer_link(
     payload: CustomerLinkCreate,
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
-    customer = db.get(Customer, payload.customer_id)
+    customer = (
+        db.query(Customer)
+        .filter_by(id=payload.customer_id, account_id=principal.account_id)
+        .one_or_none()
+    )
     if not customer:
         raise HTTPException(status_code=404, detail="本地客户不存在")
     try:
-        candidate = _connector(config).get_customer(payload.external_customer_id)
+        candidate = _connector(config, db, principal).get_customer(
+            payload.external_customer_id
+        )
     except IntegrationUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
+    source_system = _integration_source(principal.account_id)
     existing = (
         db.query(IntegrationLink)
         .filter_by(
-            source_system=payload.source_system,
+            source_system=source_system,
             external_customer_id=candidate.external_customer_id,
         )
         .one_or_none()
@@ -1058,7 +1832,7 @@ def create_customer_link(
         raise HTTPException(status_code=409, detail="该 Hermes 客户已关联其他本地客户")
     local_link = (
         db.query(IntegrationLink)
-        .filter_by(source_system=payload.source_system, customer_id=customer.id)
+        .filter_by(source_system=source_system, customer_id=customer.id)
         .one_or_none()
     )
     if local_link and local_link.external_customer_id != candidate.external_customer_id:
@@ -1079,15 +1853,16 @@ def create_customer_link(
         local_link = None
     link = existing or local_link or IntegrationLink(
         customer_id=customer.id,
-        source_system=payload.source_system,
+        source_system=source_system,
         external_customer_id=candidate.external_customer_id,
         confirmed_by=actor,
     )
     customer.external_customer_id = candidate.external_customer_id
-    customer.source_system = payload.source_system
+    customer.source_system = source_system
     db.add(link)
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="integration.customer.linked",
             actor=actor,
             entity_id=customer.id,
@@ -1105,12 +1880,20 @@ def create_customer_link(
 def delete_customer_link(
     customer_id: str,
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
 ):
-    customer = db.get(Customer, customer_id)
+    customer = (
+        db.query(Customer)
+        .filter_by(id=customer_id, account_id=principal.account_id)
+        .one_or_none()
+    )
     if not customer:
         raise HTTPException(status_code=404, detail="本地客户不存在")
-    link = db.query(IntegrationLink).filter_by(customer_id=customer_id).one_or_none()
+    link = db.query(IntegrationLink).filter_by(
+        customer_id=customer_id,
+        source_system=_integration_source(principal.account_id),
+    ).one_or_none()
     if not link:
         return {"ok": True}
     active_sync = (
@@ -1131,6 +1914,7 @@ def delete_customer_link(
     customer.source_system = "local"
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="integration.customer.unlinked",
             actor=actor,
             entity_id=customer.id,
@@ -1165,13 +1949,19 @@ def _sync_response(attempt: SyncAttempt) -> dict:
 def sync_review(
     review_id: str,
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
-    review = db.get(Review, review_id)
-    if not review or review.status != "confirmed" or not review.snapshot_id:
+    review = _owned_review(db, review_id, principal)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    if review.status != "confirmed" or not review.snapshot_id:
         raise HTTPException(status_code=409, detail="只有已人工确认的审核快照才能同步")
-    link = db.query(IntegrationLink).filter_by(customer_id=review.customer_id).one_or_none()
+    link = db.query(IntegrationLink).filter_by(
+        customer_id=review.customer_id,
+        source_system=_integration_source(principal.account_id),
+    ).one_or_none()
     if not link:
         raise HTTPException(status_code=409, detail="请先由营销员确认 Hermes 客户关联")
     attempt = (
@@ -1183,11 +1973,11 @@ def sync_review(
     if attempt and attempt.status == "withdrawn":
         raise HTTPException(status_code=409, detail="该审核快照已经撤回，不能用同一快照再次同步")
     if attempt and attempt.status == "synced":
-        _refresh_external_sync_status(attempt, config, db)
+        _refresh_external_sync_status(attempt, config, db, principal)
         return _sync_response(attempt)
     if attempt and attempt.status in {"pending", "syncing"}:
         if attempt.external_review_id:
-            _refresh_external_sync_status(attempt, config, db)
+            _refresh_external_sync_status(attempt, config, db, principal)
         return _sync_response(attempt)
     attempt = attempt or SyncAttempt(
         review_id=review.id,
@@ -1213,7 +2003,7 @@ def sync_review(
             raise
         return _sync_response(winner)
     try:
-        connector = _connector(config)
+        connector = _connector(config, db, principal)
         external_id = connector.append_review(
             link.external_customer_id,
             {
@@ -1232,9 +2022,10 @@ def sync_review(
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     attempt.external_review_id = external_id
     review.external_review_id = external_id
-    _refresh_external_sync_status(attempt, config, db)
+    _refresh_external_sync_status(attempt, config, db, principal)
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="integration.review.synced",
             actor=actor,
             entity_id=review.id,
@@ -1251,13 +2042,17 @@ def sync_review(
 )
 def review_sync_status(
     review_id: str,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
-    attempt = db.query(SyncAttempt).filter_by(review_id=review_id).one_or_none()
+    review = _owned_review(db, review_id, principal)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    attempt = db.query(SyncAttempt).filter_by(review_id=review.id).one_or_none()
     if not attempt:
         raise HTTPException(status_code=404, detail="尚无同步记录")
-    _refresh_external_sync_status(attempt, config, db)
+    _refresh_external_sync_status(attempt, config, db, principal)
     return _sync_response(attempt)
 
 
@@ -1268,14 +2063,18 @@ def review_sync_status(
 def withdraw_review_sync(
     review_id: str,
     actor: AuthActor,
+    principal: AuthPrincipal,
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
-    attempt = db.query(SyncAttempt).filter_by(review_id=review_id).one_or_none()
+    review = _owned_review(db, review_id, principal)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    attempt = db.query(SyncAttempt).filter_by(review_id=review.id).one_or_none()
     if not attempt or not attempt.external_review_id:
         raise HTTPException(status_code=404, detail="没有可撤回的同步记录")
     try:
-        connector = _connector(config)
+        connector = _connector(config, db, principal)
         attempt.withdrawal_status = "pending"
         attempt.status = "syncing"
         db.commit()
@@ -1288,7 +2087,7 @@ def withdraw_review_sync(
         db.commit()
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     if hasattr(connector, "get_sync_details"):
-        _refresh_external_sync_status(attempt, config, db)
+        _refresh_external_sync_status(attempt, config, db, principal)
     else:
         # One-release compatibility for older connectors: a successful DELETE is
         # authoritative even when their legacy status endpoint still says synced.
@@ -1298,6 +2097,7 @@ def withdraw_review_sync(
         db.commit()
     db.add(
         AuditEvent(
+            account_id=principal.account_id,
             event_type="integration.review.withdrawn",
             actor=actor,
             entity_id=review_id,

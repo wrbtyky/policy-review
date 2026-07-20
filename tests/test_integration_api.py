@@ -4,7 +4,7 @@ from uuid import uuid4
 
 from app.db import SessionLocal
 from app.main import app
-from app.models import Customer, IntegrationLink, Review
+from app.models import Customer, DeletionJob, IntegrationLink, Review
 from fastapi.testclient import TestClient
 
 
@@ -77,3 +77,7 @@ def test_sync_is_idempotent_and_withdrawable() -> None:
         assert deletion.status_code == 202
         assert deletion.json()["status"] == "pending"
         assert deletion.json()["deletionJobId"]
+        with SessionLocal() as db:
+            deletion_job = db.get(DeletionJob, deletion.json()["deletionJobId"])
+            assert deletion_job is not None
+            assert deletion_job.external_review_ids_json == []

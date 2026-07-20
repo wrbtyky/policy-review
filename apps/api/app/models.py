@@ -3,7 +3,17 @@ from __future__ import annotations
 from datetime import UTC, date, datetime
 from uuid import uuid4
 
-from sqlalchemy import JSON, Date, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint
+from sqlalchemy import (
+    JSON,
+    Boolean,
+    Date,
+    DateTime,
+    ForeignKey,
+    Integer,
+    String,
+    Text,
+    UniqueConstraint,
+)
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from .db import Base
@@ -17,14 +27,73 @@ def utcnow() -> datetime:
     return datetime.now(UTC)
 
 
+LEGACY_ADMIN_ID = "00000000-0000-4000-8000-000000000001"
+DELETED_USERNAME_PREFIX = "deleted-"
+
+
+class UserAccount(Base):
+    __tablename__ = "user_accounts"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    username: Mapped[str] = mapped_column(String(40), unique=True, index=True)
+    display_name: Mapped[str] = mapped_column(String(120))
+    password_hash: Mapped[str] = mapped_column(String(255))
+    recovery_key_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    role: Mapped[str] = mapped_column(String(24), default="tester", index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    session_version: Mapped[int] = mapped_column(Integer, default=1)
+    hermes_connector_key: Mapped[str | None] = mapped_column(
+        String(80), nullable=True, unique=True, index=True
+    )
+    created_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    last_login_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    deletion_requested_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    deleted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class AccountInvitation(Base):
+    __tablename__ = "account_invitations"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    code_hash: Mapped[str] = mapped_column(String(64), unique=True, index=True)
+    purpose: Mapped[str] = mapped_column(String(24), default="register", index=True)
+    label: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    created_by_id: Mapped[str] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="CASCADE"), index=True
+    )
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    used_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    used_by_id: Mapped[str | None] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="SET NULL"), nullable=True
+    )
+    target_account_id: Mapped[str | None] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="CASCADE"), nullable=True, index=True
+    )
+    revoked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class Customer(Base):
     __tablename__ = "customers"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="RESTRICT"),
+        index=True,
+        default=LEGACY_ADMIN_ID,
+    )
     name: Mapped[str] = mapped_column(String(120), index=True)
     masked_phone: Mapped[str | None] = mapped_column(String(32), nullable=True)
     birth_date: Mapped[date | None] = mapped_column(Date, nullable=True)
-    source_system: Mapped[str] = mapped_column(String(32), default="local")
+    source_system: Mapped[str] = mapped_column(String(80), default="local")
     external_customer_id: Mapped[str | None] = mapped_column(String(128), nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     updated_at: Mapped[datetime] = mapped_column(
@@ -40,6 +109,11 @@ class ReviewJob(Base):
     __tablename__ = "review_jobs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="RESTRICT"),
+        index=True,
+        default=LEGACY_ADMIN_ID,
+    )
     status: Mapped[str] = mapped_column(String(32), default="awaiting_password")
     progress: Mapped[int] = mapped_column(Integer, default=0)
     message: Mapped[str] = mapped_column(String(240), default="等待输入密码")
@@ -129,7 +203,13 @@ class AIAccessGrant(Base):
 class AgentProfile(Base):
     __tablename__ = "agent_profiles"
 
-    id: Mapped[int] = mapped_column(Integer, primary_key=True, default=1)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="CASCADE"),
+        unique=True,
+        index=True,
+        default=LEGACY_ADMIN_ID,
+    )
     display_name: Mapped[str] = mapped_column(String(120), default="专属保险顾问")
     phone: Mapped[str | None] = mapped_column(String(40), nullable=True)
     wechat: Mapped[str | None] = mapped_column(String(80), nullable=True)
@@ -148,7 +228,7 @@ class IntegrationLink(Base):
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"))
-    source_system: Mapped[str] = mapped_column(String(32), default="hermes")
+    source_system: Mapped[str] = mapped_column(String(80), default="hermes")
     external_customer_id: Mapped[str] = mapped_column(String(128))
     confirmed_by: Mapped[str] = mapped_column(String(120), default="admin")
     confirmed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -180,6 +260,11 @@ class DeletionJob(Base):
     __tablename__ = "deletion_jobs"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="RESTRICT"),
+        index=True,
+        default=LEGACY_ADMIN_ID,
+    )
     customer_id: Mapped[str] = mapped_column(String(36), index=True)
     requested_by: Mapped[str] = mapped_column(String(120), default="admin")
     status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
@@ -218,6 +303,9 @@ class AuditEvent(Base):
     __tablename__ = "audit_events"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str | None] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="SET NULL"), nullable=True, index=True
+    )
     event_type: Mapped[str] = mapped_column(String(80), index=True)
     actor: Mapped[str] = mapped_column(String(120), default="admin")
     entity_id: Mapped[str | None] = mapped_column(String(128), nullable=True)

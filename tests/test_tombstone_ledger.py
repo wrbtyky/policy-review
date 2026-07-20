@@ -5,7 +5,7 @@ from datetime import UTC, datetime, timedelta
 
 import pytest
 from app.db import Base
-from app.models import AuditEvent, Customer, DeletionTombstone, Review
+from app.models import AuditEvent, Customer, DeletionTombstone, Review, UserAccount
 from app.tombstone_ledger import export_ledger, replay_ledger
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import Session
@@ -22,10 +22,24 @@ def _engine():
     return engine
 
 
+def _seed_admin(db: Session) -> None:
+    db.add(
+        UserAccount(
+            id="00000000-0000-4000-8000-000000000001",
+            username="admin",
+            display_name="管理员",
+            password_hash="test",
+            role="admin",
+        )
+    )
+    db.flush()
+
+
 def test_replay_prevents_deleted_customer_from_returning_after_restore() -> None:
     engine = _engine()
     now = datetime.now(UTC)
     with Session(engine) as db:
+        _seed_admin(db)
         resurrected = Customer(name="不应恢复的客户")
         retained = Customer(name="正常客户")
         db.add_all([resurrected, retained])
@@ -68,6 +82,7 @@ def test_replay_prevents_deleted_customer_from_returning_after_restore() -> None
 def test_replay_rejects_untrusted_ledger_before_mutating_database() -> None:
     engine = _engine()
     with Session(engine) as db:
+        _seed_admin(db)
         customer = Customer(name="保留客户")
         db.add(customer)
         db.commit()

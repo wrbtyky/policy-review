@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from pathlib import Path
 
@@ -10,6 +11,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main() -> int:
+    connector_probe = json.dumps(
+        {
+            "ci-probe": {
+                "base_url": "https://hermes-probe.example.invalid",
+                "service_token": "ci-probe-token-not-a-real-secret-value-1234",
+            }
+        },
+        separators=(",", ":"),
+    )
     result = subprocess.run(
         [
             "docker",
@@ -25,6 +35,7 @@ def main() -> int:
         capture_output=True,
         text=True,
         encoding="utf-8",
+        env={**os.environ, "HERMES_ACCOUNT_CONNECTORS_JSON": connector_probe},
     )
     services = json.loads(result.stdout)["services"]
     environments = {
@@ -53,6 +64,16 @@ def main() -> int:
         "HERMES_SERVICE_TOKEN",
     }
     assert not environments["caddy"] & caddy_forbidden
+
+    # Compose interpolation happens before YAML parsing, including for the
+    # single-quoted scalar used to safely carry JSON containing double quotes.
+    # Assert the rendered value directly so a literal ${...} can never reach
+    # Settings/json.loads even if the Compose syntax is edited later.
+    assert services["api"]["environment"]["HERMES_ACCOUNT_CONNECTORS_JSON"] == connector_probe
+    assert (
+        services["worker"]["environment"]["HERMES_ACCOUNT_CONNECTORS_JSON"]
+        == connector_probe
+    )
 
     web = services["web"]
     assert web.get("user") == "101:101"

@@ -8,18 +8,64 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import UploadFile
-from sqlalchemy import update
+from sqlalchemy import select, update
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
-from .models import AuditEvent, Customer, DeletionJob, Review, ReviewJob, SyncAttempt
+from .models import (
+    LEGACY_ADMIN_ID,
+    AuditEvent,
+    Customer,
+    DeletionJob,
+    Review,
+    ReviewJob,
+    SyncAttempt,
+    UserAccount,
+)
 from .parser import PDFPasswordError, merge_reports, parse_pdf
 from .report_view import build_report_view
 
 LOGGER = logging.getLogger("policy-review-services")
 
 
-def create_review_job(db: Session, uploads: list[UploadFile], settings: Settings) -> ReviewJob:
+class AccountUnavailableError(RuntimeError):
+    """The job owner was disabled or entered deletion while parsing."""
+
+
+def external_review_ids_requiring_withdrawal(
+    reviews: list[Review], attempts: list[SyncAttempt]
+) -> set[str]:
+    """Return external copies that have not already been withdrawn.
+
+    ``Review.external_review_id`` is retained as audit history after a successful
+    withdrawal.  A withdrawn ``SyncAttempt`` is therefore authoritative and must
+    suppress that stale review-level fallback during customer/account deletion.
+    """
+
+    withdrawn_ids = {
+        attempt.external_review_id
+        for attempt in attempts
+        if attempt.external_review_id and attempt.status == "withdrawn"
+    }
+    pending_ids = {
+        attempt.external_review_id
+        for attempt in attempts
+        if attempt.external_review_id and attempt.status != "withdrawn"
+    }
+    pending_ids.update(
+        review.external_review_id
+        for review in reviews
+        if review.external_review_id and review.external_review_id not in withdrawn_ids
+    )
+    return pending_ids
+
+
+def create_review_job(
+    db: Session,
+    uploads: list[UploadFile],
+    settings: Settings,
+    account_id: str = LEGACY_ADMIN_ID,
+) -> ReviewJob:
     if not uploads:
         raise ValueError("请至少上传一份 PDF 文件")
     if len(uploads) > settings.max_upload_files:
@@ -51,6 +97,7 @@ def create_review_job(db: Session, uploads: list[UploadFile], settings: Settings
             files.append({"id": file_id, "name": Path(upload.filename).name, "size": size})
         job = ReviewJob(
             id=job_id,
+            account_id=account_id,
             temp_dir=str(job_dir),
             files_json=files,
             expires_at=datetime.now(UTC) + timedelta(minutes=settings.job_ttl_minutes),
@@ -97,7 +144,26 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
             job.expires_at = datetime.now(UTC) + timedelta(minutes=settings.job_ttl_minutes)
             db.commit()
         result = merge_reports(reports)
-        customer = Customer(name=result.summary.get("customer_name") or "待确认客户")
+        # Serialize the final write with account deletion. If parsing wins the
+        # lock, deletion sees and queues the new customer. If deletion wins,
+        # this job is discarded without recreating customer data afterward.
+        account = db.execute(
+            select(UserAccount)
+            .where(UserAccount.id == job.account_id)
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        ).scalar_one_or_none()
+        if (
+            account is None
+            or not account.is_active
+            or account.deletion_requested_at is not None
+            or account.deleted_at is not None
+        ):
+            raise AccountUnavailableError("review job owner is unavailable")
+        customer = Customer(
+            account_id=job.account_id,
+            name=result.summary.get("customer_name") or "待确认客户",
+        )
         db.add(customer)
         db.flush()
         review = Review(
@@ -114,6 +180,7 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
         db.flush()
         db.add(
             AuditEvent(
+                account_id=job.account_id,
                 event_type="review.parsed",
                 entity_id=review.id,
                 payload_json={
@@ -130,6 +197,20 @@ def process_review_job(db: Session, job_id: str, passwords: dict[str, str]) -> R
         db.commit()
         db.refresh(job)
         return job
+    except AccountUnavailableError:
+        db.rollback()
+        current_job = db.get(ReviewJob, job_id)
+        if current_job is not None:
+            if _remove_job_directory(current_job, settings):
+                db.delete(current_job)
+            else:
+                current_job.status = "failed"
+                current_job.progress = 0
+                current_job.message = "账号已停用，解析结果未保存"
+                current_job.error = "account_unavailable"
+                current_job.expires_at = datetime.now(UTC)
+            db.commit()
+        raise
     except PDFPasswordError as exc:
         db.rollback()
         job = db.get(ReviewJob, job_id)
@@ -203,6 +284,25 @@ def _remove_job_directory(job: ReviewJob, settings: Settings) -> bool:
         LOGGER.warning("review job files could not be deleted: job_id=%s", job.id)
         return False
     return True
+
+
+def expire_account_review_jobs(
+    db: Session, account_id: str, settings: Settings
+) -> dict[str, int]:
+    """Remove an account's pending uploads without ever following an unsafe path."""
+    removed = 0
+    pending = 0
+    now = datetime.now(UTC)
+    for job in db.query(ReviewJob).filter_by(account_id=account_id).all():
+        if _remove_job_directory(job, settings):
+            db.delete(job)
+            removed += 1
+        else:
+            # The API sweeper owns the tmpfs and will retry this row immediately.
+            job.expires_at = now
+            pending += 1
+    db.flush()
+    return {"removed": removed, "pending": pending}
 
 
 def sweep_temp_storage(
@@ -295,17 +395,11 @@ def cleanup_expired_customer_data(db: Session, settings: Settings) -> dict[str, 
             if review_ids
             else []
         )
-        external_review_ids = {
-            attempt.external_review_id
-            for attempt in attempts
-            if attempt.external_review_id and attempt.status != "withdrawn"
-        }
-        external_review_ids.update(
-            review.external_review_id
-            for review in customer.reviews
-            if review.external_review_id
+        external_review_ids = external_review_ids_requiring_withdrawal(
+            list(customer.reviews), attempts
         )
         job = DeletionJob(
+            account_id=customer.account_id,
             customer_id=customer.id,
             requested_by="retention-worker",
             status="pending",
@@ -315,6 +409,7 @@ def cleanup_expired_customer_data(db: Session, settings: Settings) -> dict[str, 
         db.flush()
         db.add(
             AuditEvent(
+                account_id=customer.account_id,
                 event_type="review.customer.deletion.requested",
                 actor="retention-worker",
                 entity_id=customer.id,

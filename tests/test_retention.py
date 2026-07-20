@@ -17,6 +17,7 @@ from app.models import (
     Review,
     ReviewJob,
     SyncAttempt,
+    UserAccount,
 )
 from app.services import cleanup_expired_customer_data, cleanup_expired_jobs
 from sqlalchemy import create_engine, event
@@ -37,6 +38,16 @@ def test_retention_deletes_expired_jobs_and_customer_data(tmp_path) -> None:
     expired_job_dir.mkdir()
 
     with Session(engine) as db:
+        db.add(
+            UserAccount(
+                id="00000000-0000-4000-8000-000000000001",
+                username="admin",
+                display_name="管理员",
+                password_hash="test",
+                role="admin",
+            )
+        )
+        db.flush()
         expired = Customer(name="expired", created_at=now - timedelta(days=8))
         current = Customer(name="current", created_at=now - timedelta(days=6))
         db.add_all([expired, current])
@@ -139,5 +150,54 @@ def test_retention_queues_external_withdrawal_once_before_local_delete(tmp_path)
         db.refresh(job)
         assert job.status == "needs_attention"
         assert db.get(Customer, customer_id) is not None
+
+    engine.dispose()
+
+
+def test_retention_does_not_requeue_an_already_withdrawn_external_copy(tmp_path) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    now = datetime.now(UTC)
+    settings = replace(
+        get_settings(),
+        data_retention_days=7,
+        temp_dir=tmp_path,
+        integration_enabled=False,
+    )
+
+    with Session(engine) as db:
+        customer = Customer(name="expired-after-withdrawal", created_at=now - timedelta(days=8))
+        db.add(customer)
+        db.flush()
+        review = Review(
+            customer_id=customer.id,
+            created_at=now - timedelta(days=8),
+            external_review_id="already-withdrawn-review",
+        )
+        db.add(review)
+        db.flush()
+        db.add(
+            SyncAttempt(
+                review_id=review.id,
+                idempotency_key="already-withdrawn-snapshot",
+                status="withdrawn",
+                file_status="withdrawn",
+                memory_status="withdrawn",
+                withdrawal_status="withdrawn",
+                external_review_id="already-withdrawn-review",
+            )
+        )
+        db.commit()
+        customer_id = customer.id
+
+        result = cleanup_expired_customer_data(db, settings)
+
+        assert result["queued_deletions"] == 1
+        job = db.query(DeletionJob).filter_by(customer_id=customer_id).one()
+        assert job.external_review_ids_json == []
+        assert process_pending_deletions(db, settings) == 1
+        db.refresh(job)
+        assert job.status == "completed"
+        assert db.get(Customer, customer_id) is None
 
     engine.dispose()

@@ -105,4 +105,4 @@ def test_crm_connector_never_reuses_model_gateway_token() -> None:
     )
 
     with pytest.raises(IntegrationUnavailable, match="独立 CRM 服务令牌"):
-        HermesConnector(settings)
+        HermesConnector(settings.hermes_base_url, settings.hermes_crm_service_token)

@@ -10,7 +10,7 @@ from .config import Settings
 from .models import WorkerHeartbeat
 
 MAINTENANCE_SERVICE = "maintenance"
-EXPECTED_SCHEMA_REVISION = "0003_reliability"
+EXPECTED_SCHEMA_REVISION = "0004_multi_account"
 
 
 def _schema_is_current(db: Session, settings: Settings) -> bool:

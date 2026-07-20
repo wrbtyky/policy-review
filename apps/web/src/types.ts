@@ -190,3 +190,37 @@ export type DeletionJob = {
   status: string;
   message?: string;
 };
+
+export type AuthAccount = {
+  id: string;
+  username: string;
+  displayName: string;
+  role: "admin" | "tester" | string;
+  hermesConnected: boolean;
+};
+
+export type AuthStatus = {
+  authDisabled: boolean;
+  authenticated: boolean;
+  totpRequired?: boolean;
+  account: AuthAccount | null;
+};
+
+export type AdminAccount = AuthAccount & {
+  isActive: boolean;
+  createdAt: string;
+  lastLoginAt: string | null;
+  deletionRequestedAt: string | null;
+  deletedAt: string | null;
+  customerCount: number;
+  hermesConnectorKey: string | null;
+};
+
+export type AccountInvitation = {
+  id: string;
+  label: string | null;
+  expiresAt: string;
+  usedAt: string | null;
+  revokedAt: string | null;
+  status: "active" | "used" | "expired" | "revoked" | string;
+};

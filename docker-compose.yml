@@ -38,7 +38,7 @@ services:
 
   migrate:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.2}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.3}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -56,7 +56,7 @@ services:
 
   api:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.2}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.3}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -89,6 +89,7 @@ services:
       HERMES_BASE_URL: "${HERMES_BASE_URL:-http://host.docker.internal:8788}"
       HERMES_CRM_SERVICE_TOKEN: "${HERMES_CRM_SERVICE_TOKEN:-}"
       HERMES_CRM_SERVICE_TOKEN_FILE: "${HERMES_CRM_SERVICE_TOKEN_FILE:-}"
+      HERMES_ACCOUNT_CONNECTORS_JSON: '${HERMES_ACCOUNT_CONNECTORS_JSON:-{}}'
       APP_AI_FEATURE_ENABLED: "${APP_AI_FEATURE_ENABLED:-false}"
       APP_AI_ENTITLEMENTS: "${APP_AI_ENTITLEMENTS:-analysis}"
       APP_AI_LICENSE_SECRET: "${APP_AI_LICENSE_SECRET:-}"
@@ -125,7 +126,7 @@ services:
 
   worker:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.2}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.3}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -149,6 +150,7 @@ services:
       HERMES_BASE_URL: "${HERMES_BASE_URL:-http://host.docker.internal:8788}"
       HERMES_CRM_SERVICE_TOKEN: "${HERMES_CRM_SERVICE_TOKEN:-}"
       HERMES_CRM_SERVICE_TOKEN_FILE: "${HERMES_CRM_SERVICE_TOKEN_FILE:-}"
+      HERMES_ACCOUNT_CONNECTORS_JSON: '${HERMES_ACCOUNT_CONNECTORS_JSON:-{}}'
     tmpfs:
       - /tmp:size=33554432,mode=0700,uid=10001,gid=10001
       - /app/tmp:size=67108864,mode=0700,uid=10001,gid=10001
@@ -167,7 +169,7 @@ services:
     cpus: "1.0"
 
   hermes-crm-bridge:
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.2}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.3}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -211,7 +213,7 @@ services:
     logging: *default-logging
 
   web:
-    image: "${POLICY_REVIEW_WEB_IMAGE:-policy-review-web:0.6.2}"
+    image: "${POLICY_REVIEW_WEB_IMAGE:-policy-review-web:0.6.3}"
     build:
       context: ./apps/web
       args:
