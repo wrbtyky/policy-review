@@ -37,6 +37,7 @@ class UserAccount(Base):
     username: Mapped[str] = mapped_column(String(40), unique=True, index=True)
     display_name: Mapped[str] = mapped_column(String(120))
     password_hash: Mapped[str] = mapped_column(String(255))
+    recovery_key_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     role: Mapped[str] = mapped_column(String(24), default="tester", index=True)
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     session_version: Mapped[int] = mapped_column(Integer, default=1)

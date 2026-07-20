@@ -88,7 +88,11 @@ def _invite_and_register(
         },
     )
     assert registered.status_code == 201, registered.text
-    return client, registered.json()["account"]
+    registration = registered.json()
+    assert len(registration["recoveryKey"]) >= 32
+    account = registration["account"]
+    account["_recovery_key"] = registration["recoveryKey"]
+    return client, account
 
 
 def _seed_review(account_id: str, name: str, *, root: Path) -> tuple[str, str, str]:
@@ -342,16 +346,33 @@ def test_password_change_reset_disable_and_account_deletion_revoke_sessions(
         assert reset_path.startswith("/#reset=") and "?reset=" not in reset_path
         reset_code = reset_path.split("=", 1)[1]
         reset_client = TestClient(app)
+        rejected = reset_client.post(
+            "/api/v1/auth/reset-password",
+            json={
+                "reset_code": reset_code,
+                "recovery_key": "wrong-recovery-key-that-is-long-enough",
+                "new_password": "reset-password-at-least-12",
+            },
+        )
+        assert rejected.status_code == 400
         completed = reset_client.post(
             "/api/v1/auth/reset-password",
-            json={"reset_code": reset_code, "new_password": "reset-password-at-least-12"},
+            json={
+                "reset_code": reset_code,
+                "recovery_key": account["_recovery_key"],
+                "new_password": "reset-password-at-least-12",
+            },
         )
         assert completed.status_code == 200, completed.text
         assert tester.get("/api/v1/reviews").status_code == 401
         assert (
             reset_client.post(
                 "/api/v1/auth/reset-password",
-                json={"reset_code": reset_code, "new_password": "another-password-at-least-12"},
+                json={
+                    "reset_code": reset_code,
+                    "recovery_key": account["_recovery_key"],
+                    "new_password": "another-password-at-least-12",
+                },
             ).status_code
             == 400
         )
@@ -398,6 +419,7 @@ def test_password_change_reset_disable_and_account_deletion_revoke_sessions(
             assert scrubbed.display_name == "已删除账号"
             assert scrubbed.username.startswith("deleted-")
             assert len(scrubbed.username) == 40
+            assert scrubbed.recovery_key_hash is None
             assert scrubbed.hermes_connector_key is None
     finally:
         tester.close()

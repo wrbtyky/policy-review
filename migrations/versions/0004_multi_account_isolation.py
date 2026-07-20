@@ -93,6 +93,7 @@ def upgrade() -> None:
             sa.Column("username", sa.String(40), nullable=False),
             sa.Column("display_name", sa.String(120), nullable=False),
             sa.Column("password_hash", sa.String(255), nullable=False),
+            sa.Column("recovery_key_hash", sa.String(64), nullable=True),
             sa.Column("role", sa.String(24), nullable=False),
             sa.Column("is_active", sa.Boolean(), nullable=False),
             sa.Column("session_version", sa.Integer(), nullable=False),
@@ -232,6 +233,30 @@ def upgrade() -> None:
     if "ix_agent_profiles_account_id" not in _indexes("agent_profiles"):
         op.create_index(
             "ix_agent_profiles_account_id", "agent_profiles", ["account_id"], unique=True
+        )
+
+    # v0.5.x deliberately inserted the singleton profile with id=1, which did
+    # not advance PostgreSQL's generated sequence. Align the next automatic id
+    # before tester profiles can be created. SQLite has no separate sequence.
+    if op.get_bind().dialect.name == "postgresql":
+        op.execute(
+            sa.text(
+                """
+                DO $$
+                DECLARE
+                    profile_sequence text;
+                    next_profile_id bigint;
+                BEGIN
+                    profile_sequence := pg_get_serial_sequence('agent_profiles', 'id');
+                    IF profile_sequence IS NOT NULL THEN
+                        SELECT COALESCE(MAX(id), 0) + 1
+                        INTO next_profile_id
+                        FROM agent_profiles;
+                        PERFORM setval(profile_sequence, next_profile_id, false);
+                    END IF;
+                END $$
+                """
+            )
         )
 
     for table in ("customers", "integration_links"):

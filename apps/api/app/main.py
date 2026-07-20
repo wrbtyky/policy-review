@@ -363,6 +363,7 @@ def auth_register(
     config: Settings = Depends(get_settings),
 ):
     username = normalize_username(payload.username)
+    recovery_key = secrets.token_urlsafe(32)
     invitation = db.query(AccountInvitation).filter_by(
         code_hash=_code_hash(payload.invitation_code)
     ).one_or_none()
@@ -379,6 +380,7 @@ def auth_register(
         username=username,
         display_name=payload.display_name.strip(),
         password_hash=hash_password(payload.password),
+        recovery_key_hash=_code_hash(recovery_key),
         role="tester",
         is_active=True,
         created_by_id=invitation.created_by_id,
@@ -416,7 +418,14 @@ def auth_register(
     db.commit()
     db.refresh(account)
     issue_session(account, response, config)
-    return {"ok": True, "account": _account_payload(account, config)}
+    return {
+        "ok": True,
+        "account": _account_payload(account, config),
+        # Shown once to the tester. Only its hash is retained; administrators
+        # never receive it and therefore cannot use an admin-created reset link
+        # to impersonate the account.
+        "recoveryKey": recovery_key,
+    }
 
 
 @app.get("/api/v1/admin/accounts")
@@ -699,6 +708,11 @@ def auth_reset_password(
     account = db.get(UserAccount, invitation.target_account_id)
     if not account or not account.is_active or account.deleted_at:
         raise HTTPException(status_code=400, detail="重置链接无效、已使用或已经过期")
+    if not account.recovery_key_hash or not hmac.compare_digest(
+        account.recovery_key_hash,
+        _code_hash(payload.recovery_key),
+    ):
+        raise HTTPException(status_code=400, detail="恢复密钥不正确")
     claimed = db.execute(
         update(AccountInvitation)
         .where(

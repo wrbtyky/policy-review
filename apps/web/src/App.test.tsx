@@ -41,6 +41,7 @@ function authenticatedFetch(
     const path = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     requests.push({path, init});
     if (path.endsWith("/api/v1/auth/status")) return json({authDisabled: false, authenticated: true, account});
+    if (path.endsWith("/api/v1/auth/login") && init?.method === "POST") return json({ok: true, account});
     if (path.endsWith("/api/v1/auth/logout") && init?.method === "POST") return json({ok: true});
     if (path.endsWith("/api/v1/reviews") && (!init?.method || init.method === "GET")) return json([currentReview]);
     if (path.endsWith("/api/v1/agent-profile")) return json({display_name: "顾问", phone: null, wechat: null, qr_data_url: null});
@@ -188,6 +189,31 @@ describe("App", () => {
     expect(screen.queryByText("声明已确认，可以上传 PDF 开始检视")).not.toBeInTheDocument();
   });
 
+  it("退出或认证失效时清除已选择的 PDF，下一账号不能沿用", async () => {
+    acceptConsentFor("admin-1");
+    authenticatedFetch(makeReview());
+    render(<App />);
+
+    const input = await screen.findByLabelText("选择加密 PDF");
+    fireEvent.change(input, {
+      target: {files: [new File(["private"], "previous-user.pdf", {type: "application/pdf"})]},
+    });
+    expect(screen.getByRole("button", {name: "开始检视"})).toBeEnabled();
+
+    fireEvent.click(screen.getByRole("button", {name: "退出"}));
+    await screen.findByRole("heading", {name: "登录衡见"});
+    fireEvent.change(screen.getByLabelText("账号"), {target: {value: "admin"}});
+    fireEvent.change(screen.getByLabelText("密码"), {target: {value: "password"}});
+    fireEvent.click(screen.getByRole("button", {name: "安全登录"}));
+
+    await screen.findByRole("heading", {name: "使用前请确认"});
+    screen.getAllByRole("checkbox").forEach((checkbox) => fireEvent.click(checkbox));
+    fireEvent.click(screen.getByRole("button", {name: "我已阅读并同意以上三项声明"}));
+    await screen.findByRole("heading", {name: "测试客户"});
+    expect(screen.getByRole("button", {name: "开始检视"})).toBeDisabled();
+    expect(screen.queryByText("previous-user.pdf")).not.toBeInTheDocument();
+  });
+
   it("从 URL 片段读取一次性邀请码并立即清除，邀请码不进入查询参数", async () => {
     window.history.replaceState(null, "", "/#invite=one-time-secret-code-that-is-long-enough");
     const requests: Array<{path: string; init?: RequestInit}> = [];
@@ -198,6 +224,7 @@ describe("App", () => {
       if (path.endsWith("/api/v1/auth/register")) return json({
         ok: true,
         account: {id: "tester-new", username: "newfriend", displayName: "新朋友", role: "tester", hermesConnected: false},
+        recoveryKey: "tester-only-recovery-key-that-is-long-enough",
       }, 201);
       return json({detail: `unexpected ${path}`}, 404);
     });
@@ -212,6 +239,11 @@ describe("App", () => {
     fireEvent.change(screen.getByLabelText("设置密码（至少 12 位）"), {target: {value: "new-password-at-least-12"}});
     fireEvent.click(screen.getByRole("button", {name: "创建独立账号"}));
 
+    expect(await screen.findByRole("heading", {name: "保存本人恢复密钥"})).toBeInTheDocument();
+    expect(screen.getByLabelText("恢复密钥")).toHaveValue(
+      "tester-only-recovery-key-that-is-long-enough",
+    );
+    fireEvent.click(screen.getByRole("button", {name: "我已安全保存，继续"}));
     expect(await screen.findByRole("heading", {name: "使用前请确认"})).toBeInTheDocument();
     const registration = requests.find(({path}) => path.endsWith("/api/v1/auth/register"));
     expect(registration).toBeDefined();

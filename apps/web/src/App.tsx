@@ -76,7 +76,9 @@ export default function App() {
   const [account, setAccount] = useState<AuthAccount | null>(null);
   const [loginForm, setLoginForm] = useState({username: "", password: "", totp: ""});
   const [registerForm, setRegisterForm] = useState({username: "", displayName: "", password: ""});
+  const [recoveryKey, setRecoveryKey] = useState("");
   const [resetPassword, setResetPassword] = useState("");
+  const [resetRecoveryKey, setResetRecoveryKey] = useState("");
   const [passwordForm, setPasswordForm] = useState({current: "", next: ""});
   const [showAccountSettings, setShowAccountSettings] = useState(false);
   const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
@@ -99,6 +101,7 @@ export default function App() {
   const [policySaving, setPolicySaving] = useState(false);
   const pollController = useRef<AbortController | null>(null);
   const deletionController = useRef<AbortController | null>(null);
+  const uploadInputRef = useRef<HTMLInputElement | null>(null);
   const activeReviewId = useRef<string | null>(null);
   activeReviewId.current = active?.id || null;
   const isAdmin = authDisabled || account?.role === "admin";
@@ -107,7 +110,9 @@ export default function App() {
   function resetAuthenticatedState() {
     pollController.current?.abort();
     deletionController.current?.abort();
+    setFiles([]); if (uploadInputRef.current) uploadInputRef.current.value = "";
     setPasswords({}); setExportPassword(""); setAiCurrentPassword(""); setAiKey("");
+    setRecoveryKey(""); setResetRecoveryKey(""); setResetPassword("");
     setAuthenticated(false); setReviews([]); setActive(null); setBusy(false); setExporting(null);
     setAccount(null); setAdminAccounts([]); setAdminInvitations([]); setShareLink("");
     setConsentAccepted(false); setConsents({});
@@ -370,6 +375,7 @@ export default function App() {
       if (state.status === "completed" && state.review_id) {
         await refresh(state.review_id);
         setFiles([]);
+        if (uploadInputRef.current) uploadInputRef.current.value = "";
         setMessage("解析完成，请逐项核对保单字段");
       } else if (state.status === "awaiting_password") {
         setMessage("PDF 密码不正确，请重新选择文件并输入密码");
@@ -545,7 +551,7 @@ export default function App() {
   async function registerAccount(event: FormEvent) {
     event.preventDefault();
     try {
-      const result = await api<{ok: boolean; account: AuthAccount}>("/api/v1/auth/register", {
+      const result = await api<{ok: boolean; account: AuthAccount; recoveryKey: string}>("/api/v1/auth/register", {
         method: "POST", headers: {"Content-Type": "application/json"},
         body: JSON.stringify({
           invitation_code: authLink.invite,
@@ -556,6 +562,7 @@ export default function App() {
       });
       setAuthLink({invite: "", reset: ""});
       setAccount(result.account); setAuthenticated(true); setConsentAccepted(false);
+      setRecoveryKey(result.recoveryKey);
       setRegisterForm({...registerForm, password: ""});
       setMessage("测试账号已创建；你的客户资料与其他账号完全隔离");
     } catch (error) { setMessage((error as Error).message); }
@@ -566,12 +573,17 @@ export default function App() {
     try {
       await api("/api/v1/auth/reset-password", {
         method: "POST", headers: {"Content-Type": "application/json"},
-        body: JSON.stringify({reset_code: authLink.reset, new_password: resetPassword}),
+        body: JSON.stringify({
+          reset_code: authLink.reset,
+          recovery_key: resetRecoveryKey,
+          new_password: resetPassword,
+        }),
       });
       setAuthLink({invite: "", reset: ""});
       const status = await api<AuthStatus>("/api/v1/auth/status");
       const accepted = Boolean(status.account && hasAccountConsent(status.account.id));
-      setAccount(status.account); setAuthenticated(true); setConsentAccepted(accepted); setResetPassword("");
+      setAccount(status.account); setAuthenticated(true); setConsentAccepted(accepted);
+      setResetPassword(""); setResetRecoveryKey("");
       setMessage("密码已重置，其他设备上的旧登录已失效");
     } catch (error) { setMessage((error as Error).message); }
   }
@@ -662,6 +674,12 @@ export default function App() {
     setMessage("一次性链接已复制；使用后会自动失效");
   }
 
+  async function copyRecoveryKey() {
+    if (!recoveryKey) return;
+    await navigator.clipboard.writeText(recoveryKey);
+    setMessage("恢复密钥已复制，请保存在测试者本人可访问的安全位置");
+  }
+
   async function signOut() {
     try { await api("/api/v1/auth/logout", {method: "POST"}); }
     finally {
@@ -692,8 +710,9 @@ export default function App() {
 
   if (!authReady) return <main className="auth-screen"><div className="auth-card"><span className="eyebrow">POLICY REVIEW</span><h1>衡见</h1><p>正在检查私有服务…</p></div></main>;
   if (!authenticated && authLink.invite) return <main className="auth-screen"><form className="auth-card" onSubmit={registerAccount}><span className="eyebrow">ONE-TIME INVITATION</span><h1>创建测试账号</h1><p>{message}</p><label>账号名（英文、数字）<input autoComplete="username" required minLength={3} value={registerForm.username} onChange={(event) => setRegisterForm({...registerForm, username: event.target.value})} /></label><label>显示姓名<input required value={registerForm.displayName} onChange={(event) => setRegisterForm({...registerForm, displayName: event.target.value})} /></label><label>设置密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={registerForm.password} onChange={(event) => setRegisterForm({...registerForm, password: event.target.value})} /></label><button>创建独立账号</button><small>邀请码只能使用一次。账号默认不能访问 AI，也不会连接管理员的 Hermes。</small></form></main>;
-  if (!authenticated && authLink.reset) return <main className="auth-screen"><form className="auth-card" onSubmit={resetAccountPassword}><span className="eyebrow">ONE-TIME RESET</span><h1>重置登录密码</h1><p>{message}</p><label>新密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button>重置并登录</button><small>重置成功后，其他设备上的旧登录会立即失效。</small></form></main>;
+  if (!authenticated && authLink.reset) return <main className="auth-screen"><form className="auth-card" onSubmit={resetAccountPassword}><span className="eyebrow">ONE-TIME RESET</span><h1>重置登录密码</h1><p>{message}</p><label>本人恢复密钥<input type="password" autoComplete="off" required minLength={32} value={resetRecoveryKey} onChange={(event) => setResetRecoveryKey(event.target.value)} /></label><label>新密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button>重置并登录</button><small>必须同时具有管理员生成的一次性链接和测试者本人保存的恢复密钥。管理员单独不能重置或登录测试者账号。</small></form></main>;
   if (!authenticated) return <main className="auth-screen"><form className="auth-card" onSubmit={signIn}><span className="eyebrow">PRIVATE POLICY REVIEW</span><h1>登录衡见</h1><p>{message}</p><label>账号<input autoComplete="username" required value={loginForm.username} onChange={(event) => setLoginForm({...loginForm, username: event.target.value})} /></label><label>密码<input type="password" autoComplete="current-password" required value={loginForm.password} onChange={(event) => setLoginForm({...loginForm, password: event.target.value})} /></label><label>动态验证码（管理员如已配置）<input inputMode="numeric" autoComplete="one-time-code" value={loginForm.totp} onChange={(event) => setLoginForm({...loginForm, totp: event.target.value})} /></label><button>安全登录</button></form></main>;
+  if (recoveryKey) return <main className="auth-screen"><section className="auth-card"><span className="eyebrow">ACCOUNT RECOVERY</span><h1>保存本人恢复密钥</h1><p>该密钥只显示这一次，服务器仅保存不可逆哈希，管理员也无法查看。以后重置密码时必须使用。</p><label>恢复密钥<input aria-label="恢复密钥" readOnly value={recoveryKey} /></label><button type="button" onClick={copyRecoveryKey}>复制恢复密钥</button><button type="button" onClick={() => setRecoveryKey("")}>我已安全保存，继续</button><small>不要把恢复密钥发给管理员；若同时遗失密码和恢复密钥，只能删除旧账号后重新邀请。</small></section></main>;
   if (!consentAccepted) return <main className="consent-screen"><form className="consent-card" onSubmit={acceptConsent}><div className="consent-heading"><span className="eyebrow">BEFORE YOU START</span><h1>使用前请确认</h1><p>三项声明必须逐项阅读并勾选，确认后才能进入上传页面。本次确认只在当前浏览器会话内有效。</p></div><div className="consent-list">{CONSENT_ITEMS.map((item, index) => <label className={consents[item.key] ? "consent-item checked" : "consent-item"} key={item.key}><input type="checkbox" checked={Boolean(consents[item.key])} onChange={(event) => setConsents({...consents, [item.key]: event.target.checked})} /><span><b>{index + 1}. {item.title}</b><small>{item.text}</small></span></label>)}</div><button disabled={!CONSENT_ITEMS.every((item) => consents[item.key])}>我已阅读并同意以上三项声明</button></form></main>;
 
   return <main>
@@ -718,7 +737,7 @@ export default function App() {
     <section className="hero">
       <div><p className="eyebrow">让复杂保单回到清晰事实</p><h2>上传一次，校验后直接交付。</h2><p aria-live="polite" role="status">{message}</p></div>
       <form className="upload" onSubmit={upload}>
-        <label>选择加密 PDF<input type="file" accept="application/pdf" multiple onChange={(event) => setFiles(Array.from(event.target.files || []))} /></label>
+        <label>选择加密 PDF<input ref={uploadInputRef} type="file" accept="application/pdf" multiple onChange={(event) => setFiles(Array.from(event.target.files || []))} /></label>
         {files.map((file, index) => <label key={`${file.name}-${index}`}>{file.name}<input type="password" value={passwords[index] || ""} onChange={(event) => setPasswords({...passwords, [index]: event.target.value})} placeholder="密码只在本次任务内存中使用" /></label>)}
         <button disabled={busy || !files.length}>{busy ? "正在处理" : "开始检视"}</button>
         {busy && <button className="cancel-processing" type="button" onClick={cancelProcessing}>停止等待</button>}

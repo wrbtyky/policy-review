@@ -240,6 +240,7 @@ class PasswordChange(BaseModel):
 
 class PasswordReset(BaseModel):
     reset_code: str = Field(min_length=32, max_length=256)
+    recovery_key: str = Field(min_length=32, max_length=256)
     new_password: str = Field(min_length=12, max_length=128)
 
 

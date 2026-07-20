@@ -167,6 +167,7 @@ def finalize_deleted_accounts(db: Session) -> int:
         account.username = f"deleted-{account.id.replace('-', '')[:32]}"
         account.display_name = "已删除账号"
         account.password_hash = "deleted"
+        account.recovery_key_hash = None
         account.role = "deleted"
         account.is_active = False
         account.created_by_id = None
