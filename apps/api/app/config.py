@@ -125,30 +125,40 @@ class Settings:
 
     def validate_connector_isolation(self) -> None:
         """Reject aliases that would assign one Hermes store to two accounts."""
-        identities: dict[tuple[str, str], str] = {}
+        endpoints: dict[str, str] = {}
+        service_tokens: dict[str, str] = {}
         for key, connector in self.hermes_account_connectors.items():
-            identity = (
-                _normalize_hermes_base_url(connector["base_url"]),
-                connector["service_token"],
-            )
-            previous = identities.get(identity)
-            if previous is not None:
+            endpoint = _normalize_hermes_base_url(connector["base_url"])
+            previous_endpoint = endpoints.get(endpoint)
+            if previous_endpoint is not None:
                 raise RuntimeError(
-                    "Hermes connector credentials must be unique; connector aliases "
-                    f"{previous!r} and {key!r} target the same store"
+                    "Hermes connector endpoints must be unique; connector aliases "
+                    f"{previous_endpoint!r} and {key!r} may target the same store"
                 )
-            identities[identity] = key
+            endpoints[endpoint] = key
+
+            token = connector["service_token"]
+            previous_token = service_tokens.get(token)
+            if previous_token is not None:
+                raise RuntimeError(
+                    "Hermes connector service tokens must be unique; connectors "
+                    f"{previous_token!r} and {key!r} reuse one credential"
+                )
+            service_tokens[token] = key
 
         if self.hermes_base_url and self.hermes_crm_service_token:
-            default_identity = (
-                _normalize_hermes_base_url(self.hermes_base_url),
-                self.hermes_crm_service_token,
-            )
-            reused_by = identities.get(default_identity)
-            if reused_by is not None:
+            default_endpoint = _normalize_hermes_base_url(self.hermes_base_url)
+            reused_endpoint_by = endpoints.get(default_endpoint)
+            if reused_endpoint_by is not None:
                 raise RuntimeError(
-                    "Hermes account connector credentials must not reuse the legacy "
-                    f"default connector ({reused_by!r})"
+                    "Hermes account connector endpoint must not reuse the legacy "
+                    f"default connector ({reused_endpoint_by!r})"
+                )
+            reused_token_by = service_tokens.get(self.hermes_crm_service_token)
+            if reused_token_by is not None:
+                raise RuntimeError(
+                    "Hermes account connector service token must not reuse the legacy "
+                    f"default connector ({reused_token_by!r})"
                 )
 
     def validate_for_startup(self, component: str = "api") -> None:

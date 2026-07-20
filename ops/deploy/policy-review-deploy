@@ -11,6 +11,7 @@ LOCK_FILE=${POLICY_REVIEW_LOCK_FILE:-/run/lock/policy-review-deploy.lock}
 BACKUP_COMMAND=${POLICY_REVIEW_BACKUP_COMMAND:-/usr/local/sbin/policy-review-backup}
 HEALTH_ATTEMPTS=${POLICY_REVIEW_HEALTH_ATTEMPTS:-30}
 HEALTH_DELAY_SECONDS=${POLICY_REVIEW_HEALTH_DELAY_SECONDS:-4}
+MIGRATION_COMPLETED=no
 
 [[ $VERSION =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
 [[ $API_IMAGE =~ ^ghcr\.io/[a-z0-9._-]+/policy-review-api@sha256:[0-9a-f]{64}$ ]]
@@ -57,17 +58,56 @@ deploy_images() {
   local api=$1 web=$2 migrate=${3:-yes}
   export POLICY_REVIEW_API_IMAGE=$api
   export POLICY_REVIEW_WEB_IMAGE=$web
-  docker compose --env-file .env.production config --quiet
-  docker compose --env-file .env.production pull postgres caddy
-  if [[ $api == ghcr.io/* ]]; then docker pull "$api"; else docker image inspect "$api" >/dev/null; fi
-  if [[ $web == ghcr.io/* ]]; then docker pull "$web"; else docker image inspect "$web" >/dev/null; fi
+  # This function is called as an `if` condition, where Bash disables the
+  # usual `set -e` behaviour inside the function body. Every critical command
+  # therefore returns explicitly on failure.
+  docker compose --env-file .env.production config --quiet || return $?
+  docker compose --env-file .env.production pull postgres caddy || return $?
+  if [[ $api == ghcr.io/* ]]; then
+    docker pull "$api" || return $?
+  else
+    docker image inspect "$api" >/dev/null || return $?
+  fi
+  if [[ $web == ghcr.io/* ]]; then
+    docker pull "$web" || return $?
+  else
+    docker image inspect "$web" >/dev/null || return $?
+  fi
   if [[ $migrate == yes ]]; then
-    docker compose --env-file .env.production run --rm migrate
+    docker compose --env-file .env.production run --rm migrate || return $?
+    MIGRATION_COMPLETED=yes
   fi
   # Migration has already completed. --no-deps prevents an older migration
   # container from running during rollback against a newer compatible schema.
   docker compose --env-file .env.production up -d --no-build --no-deps --remove-orphans \
-    api worker hermes-crm-bridge web caddy
+    api worker hermes-crm-bridge web caddy || return $?
+}
+
+version_at_least() {
+  local actual=$1 minimum=$2
+  [[ $actual =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local actual_major=${BASH_REMATCH[1]}
+  local actual_minor=${BASH_REMATCH[2]}
+  local actual_patch=${BASH_REMATCH[3]}
+  [[ $minimum =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)$ ]] || return 1
+  local minimum_major=${BASH_REMATCH[1]}
+  local minimum_minor=${BASH_REMATCH[2]}
+  local minimum_patch=${BASH_REMATCH[3]}
+
+  (( actual_major > minimum_major )) && return 0
+  (( actual_major < minimum_major )) && return 1
+  (( actual_minor > minimum_minor )) && return 0
+  (( actual_minor < minimum_minor )) && return 1
+  (( actual_patch >= minimum_patch ))
+}
+
+rollback_crosses_tenant_boundary() {
+  # 0004_multi_account deliberately removes legacy account_id defaults. Once
+  # that migration commits, a pre-v0.6.3 application must fail closed instead
+  # of writing tester data into the administrator tenant.
+  [[ $MIGRATION_COMPLETED == yes ]] || return 1
+  version_at_least "$VERSION" v0.6.3 || return 1
+  ! version_at_least "$PREVIOUS_VERSION" v0.6.3
 }
 
 write_state() {
@@ -122,8 +162,18 @@ if deploy_images "$API_IMAGE" "$WEB_IMAGE" && wait_ready; then
   exit 0
 fi
 
-echo "新版本未通过健康检查，开始回滚容器。" >&2
+echo "新版本未通过健康检查，正在评估安全恢复方式。" >&2
+if rollback_crosses_tenant_boundary; then
+  # Keep Compose pinned to the tenant-aware images. Otherwise a later manual
+  # `docker compose up` could silently recreate the old single-tenant API.
+  persist_env_images "$API_IMAGE" "$WEB_IMAGE"
+  echo "多账号迁移已经完成，禁止仅回滚应用到 ${PREVIOUS_VERSION:-旧版本}。" >&2
+  echo "已保留 $VERSION 容器和部署前加密备份；请检查日志并修复新版本。" >&2
+  exit 71
+fi
+
 if [[ -n $PREVIOUS_API && -n $PREVIOUS_WEB ]]; then
+  echo "当前迁移仍兼容上一版本，开始回滚容器。" >&2
   deploy_images "$PREVIOUS_API" "$PREVIOUS_WEB" no
   wait_ready || { echo "回滚后健康检查仍失败，需要人工处理。" >&2; exit 70; }
   persist_env_images "$PREVIOUS_API" "$PREVIOUS_WEB"

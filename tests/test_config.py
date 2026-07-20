@@ -76,6 +76,11 @@ async def test_production_lifespan_does_not_auto_create_schema(monkeypatch) -> N
         raise AssertionError("production startup must rely on Alembic migrations")
 
     monkeypatch.setattr(main_module, "create_schema", unexpected_create_schema)
+    monkeypatch.setattr(
+        main_module,
+        "ensure_admin_account",
+        lambda _db, _config: None,
+    )
     async with main_module.lifespan(main_module.app):
         pass
 
@@ -171,7 +176,7 @@ def test_settings_repr_never_contains_credentials() -> None:
         assert secret not in rendered
 
 
-def test_connector_aliases_cannot_reuse_the_same_hermes_credentials() -> None:
+def test_connector_aliases_cannot_reuse_the_same_hermes_endpoint() -> None:
     duplicate = replace(
         get_settings(),
         hermes_base_url=None,
@@ -183,30 +188,69 @@ def test_connector_aliases_cannot_reuse_the_same_hermes_credentials() -> None:
             },
             "friend-b": {
                 "base_url": "https://FRIEND.example.invalid/",
-                "service_token": "same-service-token-that-is-long-enough-1234",
+                "service_token": "different-service-token-long-enough-5678",
             },
         },
     )
 
-    with pytest.raises(RuntimeError, match="connector aliases"):
+    with pytest.raises(RuntimeError, match="endpoints must be unique"):
         duplicate.validate_connector_isolation()
 
 
-def test_account_connector_cannot_alias_the_legacy_default_hermes() -> None:
+def test_connector_aliases_cannot_reuse_the_same_service_token() -> None:
     shared_token = "shared-service-token-that-is-long-enough-1234"
     duplicate = replace(
         get_settings(),
+        hermes_base_url=None,
+        hermes_crm_service_token=None,
+        hermes_account_connectors={
+            "friend-a": {
+                "base_url": "https://friend-a.example.invalid",
+                "service_token": shared_token,
+            },
+            "friend-b": {
+                "base_url": "https://friend-b.example.invalid",
+                "service_token": shared_token,
+            },
+        },
+    )
+
+    with pytest.raises(RuntimeError, match="service tokens must be unique"):
+        duplicate.validate_connector_isolation()
+
+
+def test_account_connector_cannot_reuse_the_legacy_default_endpoint() -> None:
+    duplicate = replace(
+        get_settings(),
         hermes_base_url="https://hermes.example.invalid/",
-        hermes_crm_service_token=shared_token,
+        hermes_crm_service_token="default-service-token-that-is-long-enough-1234",
         hermes_account_connectors={
             "friend": {
                 "base_url": "https://HERMES.example.invalid",
+                "service_token": "friend-service-token-that-is-long-enough-5678",
+            }
+        },
+    )
+
+    with pytest.raises(RuntimeError, match="endpoint must not reuse"):
+        duplicate.validate_connector_isolation()
+
+
+def test_account_connector_cannot_reuse_the_legacy_default_service_token() -> None:
+    shared_token = "shared-service-token-that-is-long-enough-1234"
+    duplicate = replace(
+        get_settings(),
+        hermes_base_url="https://admin-hermes.example.invalid/",
+        hermes_crm_service_token=shared_token,
+        hermes_account_connectors={
+            "friend": {
+                "base_url": "https://friend-hermes.example.invalid",
                 "service_token": shared_token,
             }
         },
     )
 
-    with pytest.raises(RuntimeError, match="legacy default connector"):
+    with pytest.raises(RuntimeError, match="service token must not reuse"):
         duplicate.validate_connector_isolation()
 
 
