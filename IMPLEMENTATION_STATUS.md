@@ -43,7 +43,7 @@ AI 继续默认关闭、低优先级。解析、人工核对、确定性分析�
 
 - Python 全量测试通过（私密 PDF/OCR 环境项按条件跳过）。
 - Ruff、Python compileall、跟踪及未跟踪源码密钥扫描通过。
-- 前端 Vitest 4 个文件、14 项测试通过，TypeScript/Vite 生产构建通过。
+- 前端 Vitest 4 个文件、15 项测试通过，TypeScript/Vite 生产构建通过。
 - 前端生产依赖审计为 0 个已知漏洞。
 - `docker compose config --quiet` 通过；尚未启动本机 Docker 容器。
 - AES-256 PDF 自动检查、错误密码/正确密码读取与首屏渲染测试通过。

@@ -41,6 +41,7 @@ function authenticatedFetch(
     const path = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
     requests.push({path, init});
     if (path.endsWith("/api/v1/auth/status")) return json({authDisabled: false, authenticated: true, account});
+    if (path.endsWith("/api/v1/auth/logout") && init?.method === "POST") return json({ok: true});
     if (path.endsWith("/api/v1/reviews") && (!init?.method || init.method === "GET")) return json([currentReview]);
     if (path.endsWith("/api/v1/agent-profile")) return json({display_name: "顾问", phone: null, wechat: null, qr_data_url: null});
     if (path.endsWith("/api/v1/ai/status")) return json({configured: false, authorized: false, username: "", model: null, reasoningEffort: null, entitlements: [], expiresAt: null});
@@ -162,6 +163,19 @@ describe("App", () => {
     expect(await screen.findByText("关联并追加客户保单检视")).toBeInTheDocument();
     expect(screen.queryByText("AI 深度解读")).not.toBeInTheDocument();
     expect(requests.some(({path}) => path.endsWith("/integrations/reviews/review-1/link"))).toBe(true);
+  });
+
+  it("退出登录时清除上一账号的状态提示", async () => {
+    acceptConsentFor("admin-1");
+    authenticatedFetch(makeReview());
+    render(<App />);
+
+    await screen.findByRole("heading", {name: "测试客户"});
+    fireEvent.click(screen.getByRole("button", {name: "退出"}));
+
+    expect(await screen.findByRole("heading", {name: "登录衡见"})).toBeInTheDocument();
+    expect(screen.getByText("基础检视无需 AI，也能完整解析与导出")).toBeInTheDocument();
+    expect(screen.queryByText("声明已确认，可以上传 PDF 开始检视")).not.toBeInTheDocument();
   });
 
   it("从 URL 片段读取一次性邀请码并立即清除，邀请码不进入查询参数", async () => {

@@ -270,6 +270,28 @@ body,
 }
 
 @media (max-width: 420px) {
+  .topbar {
+    height: auto;
+    min-height: 68px;
+    gap: 8px;
+    padding: 8px 14px;
+  }
+
+  .topbar h1 {
+    font-size: 25px;
+  }
+
+  .top-actions {
+    justify-content: flex-end;
+    gap: 6px;
+  }
+
+  .top-actions button {
+    padding: 8px 9px;
+    font-size: 12px;
+    white-space: nowrap;
+  }
+
   .hero {
     gap: 28px;
     padding-inline: 16px;

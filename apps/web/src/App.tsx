@@ -111,6 +111,7 @@ export default function App() {
     setAuthenticated(false); setReviews([]); setActive(null); setBusy(false); setExporting(null);
     setAccount(null); setAdminAccounts([]); setAdminInvitations([]); setShareLink("");
     setConsentAccepted(false); setConsents({});
+    setMessage("基础检视无需 AI，也能完整解析与导出");
   }
 
   function cancelProcessing() {
