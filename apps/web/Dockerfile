@@ -1,4 +1,4 @@
-FROM node:22-alpine AS build
+FROM node:25-alpine AS build
 ARG VITE_BASE_URL=/
 ARG VITE_API_BASE=/api/v1
 ARG VITE_APP_VERSION=0.6.4
