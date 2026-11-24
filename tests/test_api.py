@@ -14,6 +14,8 @@ from fastapi.testclient import TestClient
 from PIL import Image
 from pypdf import PdfReader
 
+from scripts.smoke_api_in_container import exercise_successful_review
+
 SAMPLE_PATH = Path(os.getenv("POLICY_REVIEW_SAMPLE_PDF", "__private_sample_not_configured__"))
 SAMPLE_PASSWORD = os.getenv("POLICY_REVIEW_SAMPLE_PASSWORD")
 
@@ -226,3 +228,8 @@ def test_upload_requires_current_consent() -> None:
         )
         assert upload.status_code == 428
         assert "声明" in upload.json()["detail"]
+
+
+def test_synthetic_upload_confirm_and_export() -> None:
+    with TestClient(app) as client:
+        exercise_successful_review(client, get_settings().temp_dir)

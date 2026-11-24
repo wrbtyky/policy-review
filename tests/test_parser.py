@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import os
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,8 @@ from app.parser import (
     parse_pdf,
 )
 from pypdf import PdfWriter
+
+from scripts.smoke_api_in_container import synthetic_report_pdf
 
 SAMPLE_PATH = Path(os.getenv("POLICY_REVIEW_SAMPLE_PDF", "__private_sample_not_configured__"))
 SAMPLE_PASSWORD = os.getenv("POLICY_REVIEW_SAMPLE_PASSWORD")
@@ -209,3 +212,51 @@ def test_merge_reports_rejects_any_report_without_reliable_customer_name(
 
     with pytest.raises(ValueError, match="未识别出可靠客户姓名"):
         merge_reports([first, second])
+
+
+@pytest.mark.parametrize(
+    ("reported_premium", "expected_total", "status", "difference"),
+    [("3,603.60", 3603.60, "matched", 0), ("3,653.60", 3653.60, "source_inconsistent", 50)],
+)
+def test_synthetic_report_pdf_round_trip(
+    tmp_path: Path, reported_premium: str, expected_total: float, status: str, difference: float,
+) -> None:
+    path = tmp_path / "synthetic.pdf"
+    path.write_bytes(synthetic_report_pdf(reported_premium=reported_premium))
+    report = parse_pdf(path, "", "synthetic")
+    assert report.summary["customer_name"] == "合成客户甲"
+    assert report.summary["report_date"] == "2026-11-01"
+    assert report.summary["policy_count"] == len(report.policies) == 2
+    assert report.summary["total_paid"] == 30000.75
+    assert report.summary["cash_value"] == 15000.30
+    assert sum(Decimal(str(p["total_paid"])) for p in report.policies) == Decimal("30000.75")
+    assert sum(Decimal(str(p["cash_value"])) for p in report.policies) == Decimal("15000.30")
+    assert [
+        (p["policy_number"], p["product_name"], p["insured"], p["total_paid"], p["cash_value"])
+        for p in report.policies
+    ] == [
+        ("T100**0001", "合成终身寿险甲", "合成客户甲", 10000.25, 7000.10),
+        ("T200**0002", "合成医疗保险乙", "合成家属乙", 20000.50, 8000.20),
+    ]
+    assert all(p["effective_date"] == "2026-01-01" for p in report.policies)
+    assert all(p["source_pages"] == [2] for p in report.policies)
+    assert len(report.schedules) == 12
+    assert report.schedules[0]["month"] == "2026年11月"
+    assert report.schedules[-1]["month"] == "2027年10月"
+    for schedule in report.schedules:
+        assert schedule["line_items_complete"] is True
+        assert schedule["amount"] == schedule["calculated_amount"] == 300.30
+        assert schedule["difference"] == 0 and schedule["source_pages"] == [3]
+        assert [(i["policy_number"], i["amount"]) for i in schedule["line_items"]] == [
+            ("T100**0001", 100.10), ("T200**0002", 200.20),
+        ]
+    assert report.summary["reported_next_year_premium"] == expected_total
+    assert report.summary["calculated_next_year_premium"] == 3603.60
+    reconciliation = report.summary["premium_reconciliation"]
+    assert reconciliation["status"] == status
+    assert reconciliation["difference"] == difference
+    assert reconciliation["requires_confirmation"] is (status != "matched")
+    assert reconciliation["missing_months"] == reconciliation["month_differences"] == []
+    assert [issue["code"] for issue in report.issues] == (
+        [] if status == "matched" else ["PREMIUM_SCHEDULE_MISMATCH"]
+    )
