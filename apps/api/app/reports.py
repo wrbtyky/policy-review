@@ -1096,7 +1096,7 @@ def render_long_png(review: Review, profile: AgentProfile | None) -> bytes:
 
     draw.rectangle((0, 0, width, 365), fill=COLORS["ink"])
     draw.rectangle((0, 0, 18, 365), fill=COLORS["brass"])
-    draw.text((margin, 48), BRAND_FULL_NAME, font=tiny_font, fill="#E5C98E")
+    draw.text((margin, 48), BRAND_FULL_NAME, font=tiny_font, fill="#6EB4FF")
     draw.text((margin, 92), REPORT_TITLE, font=title_font, fill="#FFFFFF")
     draw.text(
         (margin, 170),
@@ -1733,7 +1733,7 @@ def render_summary_png(review: Review, profile: AgentProfile | None = None) -> b
 
     draw.rectangle((0, 0, width, 285), fill=COLORS["ink"])
     draw.rectangle((0, 0, 14, 285), fill=COLORS["brass"])
-    draw.text((margin, 40), BRAND_FULL_NAME, font=tiny_font, fill="#E5C98E")
+    draw.text((margin, 40), BRAND_FULL_NAME, font=tiny_font, fill="#6EB4FF")
     draw.text((margin, 78), "保障全景速览（一页看懂）", font=title_font, fill="#FFFFFF")
     draw.text(
         (margin, 152),
@@ -1924,7 +1924,7 @@ def render_summary_png(review: Review, profile: AgentProfile | None = None) -> b
         " · ".join(filter(None, [agent.get("phone"), agent.get("wechat")]))
         or "专属服务信息待完善"
     )
-    draw.text((margin, y + 72), contact, font=small_font, fill="#E5C98E")
+    draw.text((margin, y + 72), contact, font=small_font, fill="#6EB4FF")
     disc_lines = _wrap_pixels(draw, DISCLAIMER, tiny_font, content_width - 190, 3)
     for line_idx, line in enumerate(disc_lines):
         draw.text((margin, y + 114 + line_idx * 26), line, font=tiny_font, fill="#CBD5E1")

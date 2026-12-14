@@ -122,27 +122,27 @@ def test_render_summary_png_wechat_mobile_dimensions_and_endpoint() -> None:
     # Also test end-to-end API export with format="summary_png"
     from app.db import SessionLocal
 
-    db = SessionLocal()
-    try:
-        cust = Customer(name="速览测试客户", account_id=LEGACY_ADMIN_ID)
-        db.add(cust)
-        db.flush()
-        rev = Review(
-            customer_id=cust.id,
-            status="confirmed",
-            snapshot_id="snap-summary-api",
-            summary_json=review.summary_json,
-            policies_json=review.policies_json,
-            schedules_json=[],
-            issues_json=[],
-        )
-        db.add(rev)
-        db.commit()
-        rev_id = rev.id
-    finally:
-        db.close()
-
     with TestClient(app) as client:
+        db = SessionLocal()
+        try:
+            cust = Customer(name="速览测试客户", account_id=LEGACY_ADMIN_ID)
+            db.add(cust)
+            db.flush()
+            rev = Review(
+                customer_id=cust.id,
+                status="confirmed",
+                snapshot_id="snap-summary-api",
+                summary_json=review.summary_json,
+                policies_json=review.policies_json,
+                schedules_json=[],
+                issues_json=[],
+            )
+            db.add(rev)
+            db.commit()
+            rev_id = rev.id
+        finally:
+            db.close()
+
         resp = client.post(
             f"/api/v1/reviews/{rev_id}/exports",
             json={"format": "summary_png"},
