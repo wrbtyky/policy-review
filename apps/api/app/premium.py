@@ -128,14 +128,22 @@ def build_reconciliation(
 
     prior = previous or {}
     selected_basis = None if invalidate_selection else prior.get("selected_basis")
-    if selected_basis not in {"reported", "schedule"}:
+    if selected_basis not in {"reported", "schedule", "no_upcoming"}:
         selected_basis = None
     if status == "unavailable":
+        if selected_basis != "no_upcoming":
+            selected_basis = None
+    elif selected_basis == "no_upcoming":
         selected_basis = None
     if status == "matched":
         selected_basis = "reported"
-    selected_premium = reported if selected_basis == "reported" else schedule_total
-    if selected_basis is None:
+    if selected_basis == "no_upcoming":
+        selected_premium = 0.0
+    elif selected_basis == "reported":
+        selected_premium = reported
+    elif selected_basis == "schedule":
+        selected_premium = schedule_total
+    else:
         selected_premium = reported
     return {
         "rule_version": RECONCILIATION_VERSION,

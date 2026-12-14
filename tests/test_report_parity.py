@@ -150,13 +150,11 @@ def test_pdf_and_png_render_known_unknown_values_and_same_snapshot(synthetic_rev
             "¥0.00",
             "¥12.12",
             "synthetic-snapshot",
-            "test-v1",
-            "deterministic-v2",
         ):
             assert expected in flattened
-        assert "不等于保障足额" in flattened
+        assert "不代表保障已经够了" in flattened or "不代表保障额度充足" in flattened
         assert "有效保单" not in flattened
-        assert "已见1张，额度待确认" in flattened
+        assert "有1张，保额待确认" in flattened
         assert "本次资料未见" in flattened
         assert "None" not in flattened
 

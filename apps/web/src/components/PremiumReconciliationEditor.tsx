@@ -2,7 +2,7 @@ import {useEffect, useMemo, useState} from "react";
 import type {PremiumLineItem, Review, ScheduleRecord, SourceTarget} from "../types";
 import {money, sumAmounts} from "../currency";
 
-type Basis = "reported" | "schedule";
+type Basis = "reported" | "schedule" | "no_upcoming";
 
 type Props = {
   review: Review;
@@ -104,7 +104,9 @@ export default function PremiumReconciliationEditor({review, saving, onSave, onI
   }
 
   const noteRequired = reconciliation.status !== "matched";
-  const canSave = Boolean(selectedBasis) && reportedTotal !== null && calculatedScheduleTotal !== null
+  const isNoUpcoming = selectedBasis === "no_upcoming" && reconciliation.status === "unavailable";
+  const canSave = Boolean(selectedBasis)
+    && (isNoUpcoming || (reportedTotal !== null && calculatedScheduleTotal !== null))
     && (!noteRequired || note.trim().length > 0);
 
   return <section className={`premium-reconciliation status-${reconciliation.status}`} aria-labelledby="premium-reconciliation-title">
@@ -167,6 +169,8 @@ export default function PremiumReconciliationEditor({review, saving, onSave, onI
           <span>采用原报告概览<b>{money(reportedTotal)}</b></span></label>
         <label><input type="radio" name="premium-basis" checked={selectedBasis === "schedule"} onChange={() => setSelectedBasis("schedule")} />
           <span>采用当前逐月合计<b>{money(calculatedScheduleTotal)}</b></span></label>
+        {reconciliation.status === "unavailable" && <label><input type="radio" name="premium-basis" checked={selectedBasis === "no_upcoming"} onChange={() => setSelectedBasis("no_upcoming")} />
+          <span>确认无未来一年待缴<b>¥0.00</b></span></label>}
       </div>
       <p>采用口径只决定展示金额，不代表差异原因已经解释或逐单核验完成。</p>
       <label className="reconciliation-note">核对说明{noteRequired && "（必填）"}
@@ -178,7 +182,7 @@ export default function PremiumReconciliationEditor({review, saving, onSave, onI
       </button>
     </div>}
     {review.status !== "draft" && reconciliation.selected_basis && <p className="reconciliation-audit">
-      正式采用：{reconciliation.selected_basis === "reported" ? "原报告概览" : "逐月明细合计"}
+      正式采用：{reconciliation.selected_basis === "reported" ? "原报告概览" : reconciliation.selected_basis === "no_upcoming" ? "已确认无未来一年待缴保费" : "逐月明细合计"}
       {reconciliation.confirmed_by ? ` · 确认人 ${reconciliation.confirmed_by}` : ""}
       {reconciliation.confirmation_note ? ` · ${reconciliation.confirmation_note}` : ""}
     </p>}

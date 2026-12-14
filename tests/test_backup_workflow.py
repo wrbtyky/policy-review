@@ -27,8 +27,8 @@ def run_backup(tmp_path: Path, failure: str, *, cleanup=True):
             pytest.skip("Bash/WSL required for the backup workflow contract")
         bash = ["wsl.exe", "--exec", "bash", "-c"]
     else:
-        if not shutil.which("bash"):
-            pytest.skip("Bash required for the backup workflow contract")
+        if not shutil.which("bash") or not shutil.which("flock"):
+            pytest.skip("Linux bash and flock required for the backup workflow contract")
         bash = ["bash", "-c"]
     sandbox = linux_path(tmp_path)
     for name in ("bin", "state", "app"):

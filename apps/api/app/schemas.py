@@ -188,7 +188,7 @@ class ReviewSchedule(BaseModel):
 
 
 class PremiumReconciliationDecision(BaseModel):
-    selected_basis: Literal["reported", "schedule"]
+    selected_basis: Literal["reported", "schedule", "no_upcoming"]
     confirmation_note: str = Field(min_length=1, max_length=1000)
 
     @model_validator(mode="after")
@@ -311,9 +311,9 @@ class PasswordReset(BaseModel):
 
 
 class AgentProfileUpdate(BaseModel):
-    display_name: str
-    phone: str | None = None
-    wechat: str | None = None
+    display_name: str = Field(min_length=1, max_length=120)
+    phone: str | None = Field(default=None, max_length=40)
+    wechat: str | None = Field(default=None, max_length=80)
     qr_data_url: str | None = Field(default=None, max_length=2_000_000)
 
 
@@ -326,8 +326,10 @@ class CustomerCandidate(BaseModel):
 
 
 class CustomerLinkCreate(BaseModel):
-    customer_id: str
-    external_customer_id: str
+    customer_id: str = Field(min_length=1, max_length=64)
+    external_customer_id: str = Field(
+        min_length=1, max_length=128, pattern=r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$"
+    )
     source_system: str = "hermes"
 
 

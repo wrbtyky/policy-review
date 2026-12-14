@@ -110,6 +110,9 @@ class Settings:
     hermes_service_token: str | None = field(repr=False)
     hermes_crm_service_token: str | None = field(repr=False)
     hermes_account_connectors: dict[str, dict[str, str]] = field(repr=False)
+    max_pdf_pages: int = 200
+    ocr_page_timeout_seconds: int = 30
+    max_parse_concurrency: int = 2
 
     @property
     def ai_enabled(self) -> bool:
@@ -280,7 +283,7 @@ def get_settings() -> Settings:
             ).split(",")
             if value.strip()
         ),
-        auth_disabled=_bool("APP_AUTH_DISABLED", True),
+        auth_disabled=_bool("APP_AUTH_DISABLED", False),
         admin_username=os.getenv("APP_ADMIN_USERNAME", "admin"),
         admin_password=read_env_or_file("APP_ADMIN_PASSWORD", "change-me") or "change-me",
         session_secret=read_env_or_file(
@@ -320,6 +323,9 @@ def get_settings() -> Settings:
         hermes_service_token=read_env_or_file("HERMES_SERVICE_TOKEN") or None,
         hermes_crm_service_token=read_env_or_file("HERMES_CRM_SERVICE_TOKEN") or None,
         hermes_account_connectors=hermes_account_connectors,
+        max_pdf_pages=int(os.getenv("APP_MAX_PDF_PAGES", "200")),
+        ocr_page_timeout_seconds=int(os.getenv("APP_OCR_PAGE_TIMEOUT_SECONDS", "30")),
+        max_parse_concurrency=int(os.getenv("APP_MAX_PARSE_CONCURRENCY", "2")),
     )
     settings.validate_connector_isolation()
     return settings

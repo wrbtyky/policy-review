@@ -11,7 +11,7 @@ CATEGORY_META = [
     ("medical", "医疗险", "医疗费用与住院保障", "#2878B5"),
     ("life", "人寿险", "身故与定期寿险", "#223B67"),
     ("accident", "意外险", "意外伤害保障", "#E47A21"),
-    ("wealth", "财富险", "年金、养老、教育与两全", "#B68B2E"),
+    ("wealth", "年金/两全（储蓄类）", "年金、养老、教育与两全", "#B08A3E"),
     ("nursing", "护理险", "失能与护理保障", "#7652B5"),
     ("other", "其他", "暂未归入六大类", "#667085"),
 ]
@@ -59,7 +59,7 @@ EDUCATION_CARDS = [
     },
     {
         "key": "wealth",
-        "label": "财富险",
+        "label": "年金/两全（储蓄类）",
         "slogan": "通过年金、两全等合同安排长期现金流",
         "functions": ["养老或教育等长期目标", "确定领取与传承安排"],
         "verify": "累计交费不等于可领取金额，需核对利益演示和合同",
@@ -74,49 +74,55 @@ EDUCATION_CARDS = [
 ]
 
 ALLOCATION_META = {
-    "life": ("家庭责任账户", "用于核对负债、赡养、教育及持续生活责任"),
-    "critical": ("收入恢复账户", "用于核对重大疾病后的收入中断与康复支出"),
-    "medical": ("医疗费用账户", "用于核对住院、特定治疗、免赔额及续保条件"),
-    "accident": ("意外风险账户", "用于核对意外伤残、身故、医疗及职业风险"),
-    "wealth": ("长期目标账户", "用于核对养老、教育与长期领取现金流"),
-    "nursing": ("失能护理账户", "用于核对长期护理、失能定义和持续给付"),
+    "life": ("家庭责任", "用于核对负债、赡养、教育及持续生活责任"),
+    "critical": ("收入补偿", "用于核对重大疾病后的收入中断与康复支出"),
+    "medical": ("医疗费用", "用于核对住院、特定治疗、免赔额及续保条件"),
+    "accident": ("意外风险", "用于核对意外伤残、身故、医疗及职业风险"),
+    "wealth": ("长期目标", "用于核对养老、教育与长期领取现金流"),
+    "nursing": ("失能护理", "用于核对长期护理、失能定义和持续给付"),
+}
+
+PRIORITY_LABELS = {
+    "P0": "先核对",
+    "P1": "再确认",
+    "P2": "后续留意",
 }
 
 RATE_CONTEXT = {
     "title": "利率变化与长期资金安排",
-    "subtitle": "利率会波动，本模块不预测具体利率，只用于理解长期资金的再投资风险与账户分层。",
+    "subtitle": "利率会波动，本部分不做利率预测，只帮助理解长期资金的再投资风险与功能分层。",
     "accounts": [
         {
             "key": "liquidity",
-            "label": "日常流动账户",
+            "label": "日常流动资金",
             "purpose": "覆盖日常开支和应急资金",
             "boundary": "强调随时可用，不以追求长期收益为首要目标",
         },
         {
             "key": "protection",
-            "label": "风险保障账户",
+            "label": "风险保障资金",
             "purpose": "转移疾病、身故、意外和失能风险",
             "boundary": "重点核对保障责任、期限、除外责任与续保条件",
         },
         {
             "key": "goal",
-            "label": "长期目标账户",
+            "label": "长期目标资金",
             "purpose": "安排教育、养老及确定性现金流",
             "boundary": "需核对合同保证利益、非保证利益和领取条件",
         },
         {
             "key": "growth",
-            "label": "长期增值账户",
-            "purpose": "承接可承受波动的长期资金",
-            "boundary": "收益与风险并存，不应挤占应急资金和基础保障预算",
+            "label": "长期波动承接",
+            "purpose": "承接可承受波动的长期规划资金",
+            "boundary": "价值随市场波动，不承诺收益，不应挤占应急资金和基础保障预算",
         },
     ],
     "observations": [
         "长期资金需要关注续存或再投资时利率发生变化的风险。",
-        "确定性领取与流动性通常不能同时最大化，应按用途分层配置。",
+        "确定性领取与流动性通常不能同时最大化，应按用途分层规划。",
         "保险主要承担风险转移与合同现金流功能，不替代全部储蓄和投资工具。",
     ],
-    "disclaimer": "知识展示不构成宏观预测、收益承诺或个性化资产配置建议。",
+    "disclaimer": "知识说明不构成宏观预测、收益承诺或个性化投保建议。",
 }
 
 
@@ -185,14 +191,14 @@ def _coverage_state(
     if raw not in (None, "") and re.fullmatch(r"0+(?:\.0+)?", str(raw).replace(",", "")):
         return {
             "status": "reported_zero",
-            "label": "报告汇总为 ¥0",
+            "label": "原报告记为 0，待核实",
             "count": count,
             "summaryKey": summary_key,
         }
     if count:
         return {
             "status": "present",
-            "label": f"已见 {count} 张，额度待确认",
+            "label": f"有 {count} 张，保额待确认",
             "count": count,
             "summaryKey": None,
         }
@@ -374,11 +380,9 @@ def _build_insights(
     if own and own["coverage"]["wealth"]["count"] > 0:
         highlights.append("客户本人已见年金、养老或两全类保单，可进一步核对长期领取现金流。")
     if own and own["coverage"]["nursing"]["count"] > 0:
-        highlights.append("客户本人已见护理类保障，可进一步核对失能定义和给付方式。")
-    if summary.get("annual_premiums"):
-        highlights.append("原报告包含未来十年缴费计划，便于提前安排家庭现金流。")
+        highlights.append("本人已见护理类保障，可进一步核对失能定义和给付方式。")
     if not highlights:
-        highlights.append("已完成保单结构化整理，建议先补齐待确认字段后再评估保障缺口。")
+        highlights.append("已完成保单结构整理，建议先补齐待确认信息后再评估保障缺口。")
 
     role_requirements = {
         "客户本人": [
@@ -414,6 +418,7 @@ def _build_insights(
                 items.append(
                     {
                         "priority": priority,
+                        "priorityLabel": PRIORITY_LABELS[priority],
                         "category": key,
                         "text": (
                             f"本次资料未见{label}类主险或附加险，建议先核对是否另有保单或团体保障。"
@@ -421,23 +426,27 @@ def _build_insights(
                     }
                 )
             elif state["status"] == "reported_zero":
+                p = "P0" if key == "medical" else priority
                 items.append(
                     {
-                        "priority": "P0" if key == "medical" else priority,
+                        "priority": p,
+                        "priorityLabel": PRIORITY_LABELS[p],
                         "category": key,
                         "text": (
-                            f"原报告{label}责任汇总为 0 元；"
+                            f"原报告{label}责任记为 0，待核实；"
                             f"本次按名称识别到 {state['count']} 张相关保单，"
-                            "需核实汇总口径、合同及其他保障，不能认定客户没有该责任。"
+                            "需核实汇总口径、合同及其他保障，不能认定没有该责任。"
                         ),
                     }
                 )
             elif state["status"] == "present":
+                p = "P2" if priority == "P2" else "P1"
                 items.append(
                     {
-                        "priority": "P2" if priority == "P2" else "P1",
+                        "priority": p,
+                        "priorityLabel": PRIORITY_LABELS[p],
                         "category": key,
-                        "text": f"已见{label}相关保单，但额度或责任范围待确认。",
+                        "text": f"已见{label}相关保单，但保额或责任范围待确认。",
                     }
                 )
         items.sort(key=lambda item: priority_rank[item["priority"]])
@@ -449,6 +458,7 @@ def _build_insights(
                 or [
                     {
                         "priority": "P2",
+                        "priorityLabel": PRIORITY_LABELS["P2"],
                         "category": "review",
                         "text": "建议随家庭结构和保单变化定期复核。",
                     }
@@ -470,7 +480,7 @@ def _build_insights(
         item["field_refs"] = ["summary.coverage", "policies"]
     return {
         "version": INSIGHT_VERSION,
-        "method": "固定规则 + 字段证据；仅作资料核对，不判断保额足额，不调用 AI",
+        "method": "按保单资料逐项整理，不评分、不判断保额够不够",
         "assessment": {
             "status": "insufficient_information",
             "family_roster_confirmed": bool(summary.get("family_roster_confirmed")),
@@ -488,9 +498,8 @@ def _build_insights(
         "primaryConcern": primary,
         "disclaimer": (
             f"资料时点：{summary.get('report_date') or '未识别，待确认'}。"
-            "已识别事实不等于保障足额；核对顺序不是增购优先级。"
-            "完整家庭名单、责任、财务及合同资料未核实前，不能判断保障缺口。"
-            "可以得出资料不足、先核实现有保障或无需增购；不据此推荐产品。"
+            "以上是已识别的保单事实，不代表保障已经够了；排序只是核对顺序，不是加保顺序。"
+            "家庭成员、合同和财务情况核实前，不判断缺口，也不提供具体产品方案。"
         ),
     }
 

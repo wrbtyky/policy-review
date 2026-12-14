@@ -10,16 +10,17 @@ from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
-from threading import Lock
+from pathlib import Path
+from threading import Lock, Semaphore
 from uuid import uuid4
 
 from fastapi import (
     BackgroundTasks,
+    Cookie,
     Depends,
     FastAPI,
     Header,
     HTTPException,
-    Query,
     Request,
     Response,
     UploadFile,
@@ -148,9 +149,26 @@ async def lifespan(_: FastAPI):
     bootstrap_db = SessionLocal()
     try:
         ensure_admin_account(bootstrap_db, config)
+        # Recover orphaned parsing jobs left mid-flight by a prior process crash/restart.
+        orphans = (
+            bootstrap_db.query(ReviewJob)
+            .filter(ReviewJob.status.in_(("queued", "processing")))
+            .all()
+        )
+        for orphan in orphans:
+            if orphan.temp_dir and Path(orphan.temp_dir).is_dir():
+                orphan.status = "awaiting_password"
+                orphan.progress = 0
+                orphan.message = "服务重启中断了上次解析，请重新输入密码继续"
+            else:
+                orphan.status = "failed"
+                orphan.error = "服务重启后临时文件已清理，请重新上传 PDF"
+        if orphans:
+            bootstrap_db.commit()
     finally:
         bootstrap_db.close()
     app.state.upload_slots = asyncio.Semaphore(config.max_upload_concurrency)
+    app.state.parse_slots = Semaphore(config.max_parse_concurrency)
     sweeper = asyncio.create_task(run_temp_storage_sweeper(config))
     try:
         yield
@@ -243,6 +261,9 @@ async def security_guard(request: Request, call_next):
 
 
 def _run_job(job_id: str, passwords: dict[str, str]) -> None:
+    slots: Semaphore | None = getattr(app.state, "parse_slots", None)
+    if slots is not None:
+        slots.acquire()
     db = SessionLocal()
     try:
         process_review_job(db, job_id, passwords)
@@ -252,6 +273,8 @@ def _run_job(job_id: str, passwords: dict[str, str]) -> None:
     finally:
         passwords.clear()
         db.close()
+        if slots is not None:
+            slots.release()
 
 
 @app.get("/api/health")
@@ -820,8 +843,13 @@ def admin_create_password_reset(
 
 
 @app.post("/api/v1/auth/logout")
-def auth_logout(response: Response):
-    logout(response)
+def auth_logout(
+    response: Response,
+    token: str | None = Cookie(default=None, alias=COOKIE_NAME),
+    config: Settings = Depends(get_settings),
+    db: Session = Depends(get_db),
+):
+    logout(response, token=token, settings=config, db=db)
     return {"ok": True}
 
 
@@ -1081,8 +1109,9 @@ def patch_review(
         review.customer.name = name
 
     summary = dict(values.get("summary", review.summary_json))
-    # The source candidate is immutable provenance, never editable audit evidence.
-    for key in ("source_snapshot", "source_documents", "evidence"):
+    # The source candidate and reconciliation audit state are server-controlled.
+    # Never allow raw PATCH summary payload to forge selected_basis or confirmed_by.
+    for key in ("source_snapshot", "source_documents", "evidence", "premium_reconciliation"):
         if key in review.summary_json:
             summary[key] = review.summary_json[key]
         else:
@@ -1839,31 +1868,6 @@ def review_customer_link(
     }
 
 
-@app.get(
-    "/api/v1/integrations/customer-candidates",
-    dependencies=[Depends(require_auth)],
-    deprecated=True,
-)
-def integration_customer_candidates(
-    principal: AuthPrincipal,
-    name: str = Query(min_length=1, max_length=120),
-    phone_suffix: str | None = Query(default=None, min_length=4, max_length=4),
-    birth_date: str | None = None,
-    id_suffix: str | None = Query(default=None, min_length=4, max_length=4),
-    db: Session = Depends(get_db),
-    config: Settings = Depends(get_settings),
-):
-    query = CustomerQuery(name, phone_suffix, birth_date, id_suffix)
-    try:
-        candidates = _connector(config, db, principal).search_candidates(query)
-    except IntegrationUnavailable as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
-    return [
-        {"candidate": asdict(item["candidate"]), "evidence": item["evidence"]}
-        for item in rank_candidates(query, candidates)
-    ]
-
-
 @app.post(
     "/api/v1/integrations/customer-candidates",
     dependencies=[Depends(require_auth)],
@@ -2076,7 +2080,13 @@ def sync_review(
     if attempt and attempt.status in {"pending", "syncing"}:
         if attempt.external_review_id:
             _refresh_external_sync_status(attempt, config, db, principal)
-        return _sync_response(attempt)
+            return _sync_response(attempt)
+        updated_at = attempt.updated_at
+        if updated_at is not None and updated_at.tzinfo is None:
+            updated_at = updated_at.replace(tzinfo=UTC)
+        is_stale = updated_at is not None and updated_at < datetime.now(UTC) - timedelta(minutes=5)
+        if not is_stale:
+            return _sync_response(attempt)
     attempt = attempt or SyncAttempt(
         review_id=review.id,
         idempotency_key=review.snapshot_id,

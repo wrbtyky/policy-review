@@ -98,7 +98,7 @@ export type PremiumReconciliation = {
   expected_months?: string[];
   missing_months?: string[];
   month_differences?: string[];
-  selected_basis?: "reported" | "schedule" | null;
+  selected_basis?: "reported" | "schedule" | "no_upcoming" | null;
   selected_premium?: number | null;
   confirmed_by?: string | null;
   confirmed_at?: string | null;
@@ -152,8 +152,8 @@ export type ReviewView = {
     assessment?: {status: string; label: string; as_of?: string | null};
     checklist: Array<{key: string; status: string; title: string; finding: string; basis: string}>;
     highlights: string[];
-    memberAttention: Array<{name: string; relation: string; items: Array<{priority: string; text: string}>}>;
-    primaryConcern: {priority: string; member: string; text: string} | null;
+    memberAttention: Array<{name: string; relation: string; items: Array<{priority: string; priorityLabel?: string; text: string}>}>;
+    primaryConcern: {priority: string; priorityLabel?: string; member: string; text: string} | null;
     disclaimer?: string;
   };
 };

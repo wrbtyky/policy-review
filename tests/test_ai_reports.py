@@ -50,8 +50,10 @@ def test_only_approved_ai_analysis_enters_report_data(monkeypatch) -> None:
     review.ai_sessions = [session]
     initial_data = report_data(review)
     assert initial_data["aiAnalysis"] is None
+    from app.release_meta import application_version
+
     assert initial_data["release"] == {
-        "version": "0.6.6",
+        "version": application_version(),
         "releasedAt": "2026-07-20T10:00:00Z",
         "deployedAt": None,
     }

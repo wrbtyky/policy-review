@@ -82,8 +82,11 @@ def create_review_job(
             file_id = f"file-{index + 1}"
             target = job_dir / f"{file_id}.pdf"
             size = 0
+            header = b""
             with target.open("xb") as handle:
                 while chunk := upload.file.read(1024 * 1024):
+                    if len(header) < 5:
+                        header += chunk[: 5 - len(header)]
                     size += len(chunk)
                     total_size += len(chunk)
                     if size > settings.max_pdf_bytes:
@@ -93,6 +96,8 @@ def create_review_job(
                         limit_mb = settings.max_upload_total_bytes // (1024 * 1024)
                         raise ValueError(f"本次上传总大小不得超过 {limit_mb} MB")
                     handle.write(chunk)
+            if not header.startswith(b"%PDF-"):
+                raise ValueError("文件内容不是有效的 PDF 文档")
             target.chmod(0o600)
             files.append({"id": file_id, "name": Path(upload.filename).name, "size": size})
         job = ReviewJob(

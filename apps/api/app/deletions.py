@@ -83,6 +83,16 @@ def process_deletion_job(db: Session, job: DeletionJob, settings: Settings) -> D
         job.withdrawn_review_ids_json = sorted(withdrawn)
         db.commit()
         return job
+    except Exception:
+        db.rollback()
+        job = db.get(DeletionJob, job.id)
+        assert job is not None
+        job.status = "needs_attention"
+        job.retries += 1
+        job.error_code = "EXTERNAL_SYNC_ERROR"
+        job.withdrawn_review_ids_json = sorted(withdrawn)
+        db.commit()
+        return job
 
     review_ids = (
         [item.id for item in db.query(Review).filter_by(customer_id=customer.id).all()]
@@ -197,13 +207,25 @@ def process_pending_deletions(db: Session, settings: Settings, limit: int = 10) 
                 ),
             )
         )
-        .order_by(DeletionJob.created_at.asc())
+        .order_by(DeletionJob.retries.asc(), DeletionJob.created_at.asc())
         .limit(limit)
         .all()
     )
+    processed = 0
     for job in jobs:
-        process_deletion_job(db, job, settings)
-    return len(jobs)
+        job_id = job.id
+        try:
+            process_deletion_job(db, job, settings)
+            processed += 1
+        except Exception:
+            db.rollback()
+            stuck = db.get(DeletionJob, job_id)
+            if stuck and stuck.status != "completed":
+                stuck.status = "needs_attention"
+                stuck.retries += 1
+                stuck.error_code = "DELETION_ERROR"
+                db.commit()
+    return processed
 
 
 def cleanup_expired_tombstones(db: Session) -> int:

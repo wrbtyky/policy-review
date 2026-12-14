@@ -16,7 +16,7 @@ const SourcePDF = lazy(() => import("./components/SourcePDF"));
 
 type ExportFormat = "pdf" | "png" | "html";
 
-const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "0.6.4").replace(/^v/, "");
+const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "0.6.7").replace(/^v/, "");
 const BUILD_RELEASED_AT = import.meta.env.VITE_RELEASED_AT || null;
 
 const dateLabel = (value?: string | null, withTime = false) => {
@@ -448,7 +448,7 @@ export default function App() {
   }
 
   async function savePremiumReconciliation(
-    schedules: ScheduleRecord[], selectedBasis: "reported" | "schedule", note: string,
+    schedules: ScheduleRecord[], selectedBasis: "reported" | "schedule" | "no_upcoming", note: string,
     reportedTotal: number | null,
   ) {
     if (!active) return;
@@ -490,10 +490,17 @@ export default function App() {
 
   async function resolveIssue(index: number) {
     if (!active) return;
-    const updated = await api<Review>(`/api/v1/reviews/${active.id}/issues/${index}/resolve`, {
-      method: "POST", headers: { "If-Match": String(active.revision) },
-    });
-    setActive(updated); await refresh(updated.id);
+    try {
+      const updated = await api<Review>(`/api/v1/reviews/${active.id}/issues/${index}/resolve`, {
+        method: "POST", headers: { "If-Match": String(active.revision) },
+      });
+      setActive(updated); await refresh(updated.id);
+      setMessage("该项已标记为确认");
+    } catch (error) {
+      setMessage(error instanceof ApiError && error.status === 409
+        ? "这份报告已在别处更新，请刷新后再确认。"
+        : (error as Error).message);
+    }
   }
 
   async function confirmReview() {
@@ -625,7 +632,7 @@ export default function App() {
       setAccount(result.account); setAuthenticated(true); setConsentAccepted(false);
       setRecoveryKey(result.recoveryKey);
       setRegisterForm({...registerForm, password: ""});
-      setMessage("测试账号已创建；你的客户资料与其他账号完全隔离");
+      setMessage("账号已创建，你的客户资料只有本账号能看到");
     } catch (error) { setMessage((error as Error).message); }
   }
 
@@ -808,7 +815,7 @@ export default function App() {
     <section className="workspace">
       <aside><h3>最近检视</h3>{reviews.length === 0 && <p className="muted">还没有报告</p>}{reviews.map((review) => <button className={active?.id === review.id ? "selected" : ""} onClick={() => setActive(review)} key={review.id}><b>{review.customer_name}</b><span>{review.summary.policy_count == null ? "保单件数待核实" : `${review.summary.policy_count} 张保单`}</span></button>)}</aside>
       <article>
-        {!active ? <div className="empty"><span>01</span><h3>从原始 PDF 开始</h3><p>金额和日期由确定性解析器负责，AI 永远不是事实源。</p></div> : <>
+        {!active ? <div className="empty"><span>01</span><h3>从原始 PDF 开始</h3><p>上传保单 PDF，系统先读出金额和日期，你核对无误后再出报告。</p></div> : <>
           <div className="report-head"><div><span className="eyebrow">保障全景</span><h2>{active.customer_name}</h2></div><div className="report-head-actions"><span className={`status ${active.status}`}>{active.status === "confirmed" ? "已确认" : "待校验"}</span><button className="delete-customer" disabled={hermesBusy} onClick={deleteCustomer}>删除客户资料</button></div></div>
           <div className="metrics"><div><small>本次列示保单</small><strong>{active.summary.policy_count ?? "待核实"}</strong>{active.summary.policy_count != null && <span>张</span>}</div><div><small>累计已交</small><strong>{money(active.summary.total_paid)}</strong></div><div><small>现金价值</small><strong>{money(active.summary.cash_value)}</strong></div><div><small>账户价值</small><strong>{money(active.summary.account_value)}</strong></div><div><small>未来一年待交</small><strong>{money(active.summary.next_year_premium)}</strong></div></div>
           {active.status === "draft" && <div className="review-controls"><div><label>确认客户姓名<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} /></label><button onClick={saveCustomerName}>保存姓名</button></div><p>解析结果必须由营销员确认后才能导出。</p></div>}
@@ -826,7 +833,7 @@ export default function App() {
             {reportView.coverageRows.length > 0 && <><div className="subsection-title"><h4>保障责任汇总</h4><span>来自原报告汇总页</span></div><div className="coverage-grid">{reportView.coverageRows.map((item) => <div key={item.key}><span>{item.label}</span><b>{String(item.value)}</b></div>)}</div></>}
             <div className="subsection-title"><h4>六类保障解决什么问题</h4><span>通用知识，不构成个性化投保建议</span></div>
             <div className="education-grid">{reportView.educationCards.map((item) => <div className="education-card" style={{"--category-color": reportView.categories.find((category) => category.key === item.key)?.color || "#667085"} as CSSProperties} key={item.key}><div><b>{item.label}</b><span>{item.slogan}</span></div><ul>{item.functions.map((value) => <li key={value}>{value}</li>)}</ul><p>{item.verify}</p></div>)}</div>
-            <div className="subsection-title"><h4>家庭保险资产配置推荐</h4><span>按功能分层的检视框架，不推荐具体产品或个性化保额</span></div>
+            <div className="subsection-title"><h4>按保障功能看现有保单</h4><span>按功能分层的检视框架，不提供具体产品方案或个性化保额</span></div>
             <div className="allocation-grid">{reportView.allocationCards.map((item) => <div className={`allocation-card ${item.status}`} key={item.key}><div><span>{item.account}</span><b>{item.label}</b></div><p>{item.purpose}</p><strong>{item.evidence}</strong>{item.pending > 0 && <em>{item.pending} 位出现报告汇总为 0，需优先核对</em>}<small>{item.reviewFocus}</small></div>)}</div>
           </section>
 
@@ -834,20 +841,20 @@ export default function App() {
             <div className="panorama-title"><div><span>02</span><h3>家庭成员保障视角</h3></div><p>先看每位家庭成员有哪些保单，再通过矩阵横向对比六大险种。</p></div>
             <div className="member-cards">{reportView.members.map((member) => <div className="member-card" key={member.name}><div><b>{member.name}</b><span>{member.policyCount} 张保单</span></div>{reportView.matrixCategoryKeys.map((key) => <p key={key}><span>{reportView.matrixCategoryLabels[key]}</span><b className={`coverage-status ${member.coverage[key].status}`}>{member.coverage[key].label}</b></p>)}</div>)}</div>
             <div className="subsection-title"><h4>家庭成员 × 险种矩阵</h4><span>可左右滑动查看</span></div>
-            <div className="matrix-legend"><span className="confirmed">明确金额</span><span className="present">已有保单，额度待确认</span><span className="reported_zero">原报告汇总为 0</span><span className="not_seen">本次资料未见</span></div>
+            <div className="matrix-legend"><span className="confirmed">明确金额</span><span className="present">有保单，保额待确认</span><span className="reported_zero">原报告记为 0，待核实</span><span className="not_seen">本次资料未见</span></div>
             <div className="data-table-wrap"><table className="matrix-table"><thead><tr><th>家庭成员</th>{reportView.matrixCategoryKeys.map((key) => <th key={key}>{reportView.matrixCategoryLabels[key]}</th>)}</tr></thead><tbody>{reportView.members.map((member) => <tr key={member.name}><th>{member.name}<small>{member.policyCount} 张</small></th>{reportView.matrixCategoryKeys.map((key) => <td key={key} className={member.coverage[key].status}>{member.coverage[key].label}</td>)}</tr>)}</tbody></table></div>
           </section>
 
           <section className="panorama-section" id="analysis-view">
             <div className="panorama-title"><div><span>03</span><h3>家庭保障自动解读</h3></div><p>{reportView.insights.method}。结论均来自已识别字段，并保留“待确认”状态。</p></div>
             <p className="assessment-boundary">{reportView.insights.assessment?.label || "资料不足，尚不能判断保障是否充足"} · 资料时点：{active.summary.report_date || "待确认"}。下列内容是识别事实与待核实事项，不是购买建议。</p>
-            {reportView.insights.primaryConcern && <div className={`primary-concern priority-${reportView.insights.primaryConcern.priority.toLowerCase()}`}><span>{reportView.insights.primaryConcern.priority} 核对顺序</span><b>{reportView.insights.primaryConcern.member}</b><p>{reportView.insights.primaryConcern.text}</p></div>}
+            {reportView.insights.primaryConcern && <div className={`primary-concern priority-${reportView.insights.primaryConcern.priority.toLowerCase()}`}><span>{reportView.insights.primaryConcern.priorityLabel || "先核对"}</span><b>{reportView.insights.primaryConcern.member}</b><p>{reportView.insights.primaryConcern.text}</p></div>}
             <div className="subsection-title"><h4>家庭保障状况梳理</h4><span>不使用总分，避免把资料缺失误判为保障不足</span></div>
             <div className="checklist-grid">{reportView.insights.checklist.map((item, index) => <div className={`checklist-card ${item.status}`} key={item.key}><div><span>{String(index + 1).padStart(2, "0")}</span><b>{item.title}</b><em>{({good: "已确认", attention: "需关注", pending: "待评估", info: "已识别"} as Record<string, string>)[item.status]}</em></div><strong>{item.finding}</strong><p>{item.basis}</p></div>)}</div>
-            <div className="subsection-title"><h4>家庭保障亮点</h4><span>仅展示有字段依据的积极事实</span></div>
+            <div className="subsection-title"><h4>已确认的情况</h4><span>仅展示有保单资料依据的事实</span></div>
             <div className="highlight-list">{reportView.insights.highlights.map((item: string) => <p key={item}>{item}</p>)}</div>
-            <div className="subsection-title"><h4>保障优化建议</h4><span>按家庭成员排列：P0 优先核对 · P1 重要关注 · P2 后续完善</span></div>
-            <div className="attention-grid">{reportView.insights.memberAttention.map((member) => <div className="attention-card" key={member.name}><div><b>{member.name}</b><span>{member.relation}</span></div>{member.items.map((item) => <p key={`${item.priority}-${item.text}`}><em className={item.priority.toLowerCase()}>{item.priority}</em>{item.text}</p>)}</div>)}</div>
+            <div className="subsection-title"><h4>建议先核对的事项</h4><span>按家庭成员排列：先核对 · 再确认 · 后续留意</span></div>
+            <div className="attention-grid">{reportView.insights.memberAttention.map((member) => <div className="attention-card" key={member.name}><div><b>{member.name}</b><span>{member.relation}</span></div>{member.items.map((item) => <p key={`${item.priority}-${item.text}`}><em className={item.priority.toLowerCase()}>{item.priorityLabel || "再确认"}</em>{item.text}</p>)}</div>)}</div>
             <p className="analysis-disclaimer">{reportView.insights.disclaimer}</p>
             <div className="rate-context"><div className="rate-context-head"><span>长期规划知识</span><h4>{reportView.rateContext.title}</h4><p>{reportView.rateContext.subtitle}</p></div><div className="account-grid">{reportView.rateContext.accounts.map((item, index) => <div key={item.key}><span>账户 {index + 1}</span><b>{item.label}</b><p>{item.purpose}</p><small>{item.boundary}</small></div>)}</div><ul>{reportView.rateContext.observations.map((item) => <li key={item}>{item}</li>)}</ul><p className="rate-disclaimer">{reportView.rateContext.disclaimer}</p></div>
             {aiAnalysis?.approved && <div className="approved-ai"><div><span>已由保险顾问人工确认</span><h4>AI 深度解读</h4><p>{aiAnalysis.draft.summary}</p></div><div className="approved-ai-claims">{aiAnalysis.draft.claims.map((claim, index) => <article key={`${claim.title}-${index}`}><span>{({info: "提示", attention: "需关注", important: "重要"} as const)[claim.severity]}</span><b>{claim.title}</b><p>{claim.content}</p>{claim.uncertainty && <em>待确认：{claim.uncertainty}</em>}</article>)}</div><p className="analysis-disclaimer">{aiAnalysis.draft.disclaimer}</p></div>}
@@ -865,7 +872,7 @@ export default function App() {
             {reportView.categories.map((category) => <details className="policy-group" open key={category.key} style={{"--category-color": category.color} as CSSProperties}><summary>{category.label}（共 {category.count} 张）<span>{category.description}</span></summary><div className="data-table-wrap"><table className="policy-table"><thead><tr><th>被保人</th><th>投保人</th><th>保单号</th><th>保单名称</th><th>保险公司</th><th>生效日期</th><th>满期日期</th><th>交费频率</th><th>交费期间</th><th>累计已交</th><th>现金价值</th></tr></thead><tbody>{category.policies.map((policy) => <tr key={policy.policy_number}><td>{policy.insured || "待确认"}</td><td>{policy.applicant || "待确认"}</td><td><code>{policy.policy_number}</code></td><td>{policy.product_name || "产品名称待确认"}</td><td>{policy.insurer || "待确认"}</td><td>{policy.effective_date || "待确认"}</td><td>{policy.expiry_date || "待确认"}</td><td>{policy.payment_frequency || "待确认"}</td><td>{policy.payment_period || "待确认"}</td><td className="number-cell">{money(policy.total_paid)}</td><td className="number-cell">{money(policy.cash_value)}</td></tr>)}</tbody></table></div></details>)}
           </section>
           {isAdmin && <section className="ai-workbench">
-            <div className="workbench-heading"><span>可选增值 · 授权后使用</span><h3>AI 深度解读</h3><p>只把已审核的去标识化结构化数据发送到 Hermes；原 PDF、PDF 密码和页面图片不会发送。模型固定为 gpt-5.6-sol，reasoning=medium。</p></div>
+            <div className="workbench-heading"><span>可选增值 · 授权后使用</span><h3>AI 补充解读</h3><p>只把已审核的去标识化结构化数据发送到 Hermes；原 PDF、PDF 密码和页面图片不会发送。</p></div>
             {!aiStatus?.configured && <div className="feature-notice"><b>AI 服务尚未连接</b><p>基础解析、校验和导出不受影响。服务器配置 Hermes 模型网关后即可启用授权。</p></div>}
             {aiStatus?.configured && !aiStatus.authorized && <form className="license-form" onSubmit={activateAI}><label>AI 授权 Key<input type="password" required value={aiKey} onChange={(event) => setAiKey(event.target.value)} placeholder="粘贴获得的授权 Key" /></label><label>当前登录密码<input type="password" autoComplete="current-password" required value={aiCurrentPassword} onChange={(event) => setAiCurrentPassword(event.target.value)} placeholder="用于确认绑定当前账号" /></label><button disabled={aiBusy}>{aiBusy ? "正在验证…" : "验证并绑定当前账号"}</button><small>服务器只保存 Key 指纹和绑定账号，不保存 Key 明文，也不会另存登录密码。</small></form>}
             {aiStatus?.authorized && <div className="ai-entitlement"><div><b>已授权：{aiStatus.username}</b><span>{aiStatus.model} · reasoning={aiStatus.reasoningEffort}</span><small>有效期至 {aiStatus.expiresAt ? new Date(aiStatus.expiresAt).toLocaleDateString("zh-CN") : "待确认"}</small></div><button disabled={aiBusy || active.status !== "confirmed"} onClick={generateAI}>{aiBusy ? "处理中…" : aiAnalysis ? "重新生成草稿" : "生成 AI 解读草稿"}</button></div>}

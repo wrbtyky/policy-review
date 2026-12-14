@@ -77,11 +77,11 @@ def test_upload_limits_are_enforced_and_partial_files_are_removed(tmp_path) -> N
                 settings,
             )
         with pytest.raises(ValueError, match="单个 PDF"):
-            create_review_job(db, [_upload("large.pdf", b"123456")], settings)
+            create_review_job(db, [_upload("large.pdf", b"%PDF-1")], settings)
         with pytest.raises(ValueError, match="总大小"):
             create_review_job(
                 db,
-                [_upload("first.pdf", b"12345"), _upload("second.pdf", b"12345")],
+                [_upload("first.pdf", b"%PDF-"), _upload("second.pdf", b"%PDF-")],
                 settings,
             )
 

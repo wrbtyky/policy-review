@@ -86,22 +86,22 @@ def test_bridge_writes_managed_files_without_overwriting_basic_info(tmp_path: Pa
     auth = {"Authorization": f"Bearer {TOKEN}"}
 
     with TestClient(app) as client:
-        unauthenticated = client.get(
-            "/api/insurance-review/v1/customer-candidates?name=示例客户"
+        unauthenticated = client.post(
+            "/api/insurance-review/v1/customer-candidates",
+            json={"name": "示例客户"},
         )
         assert unauthenticated.status_code == 401
-        candidates = client.get(
+        get_removed = client.get(
             "/api/insurance-review/v1/customer-candidates?name=示例客户", headers=auth
         )
-        assert candidates.status_code == 200
-        candidate = candidates.json()["items"][0]
+        assert get_removed.status_code == 405
         private_candidates = client.post(
             "/api/insurance-review/v1/customer-candidates",
             headers=auth,
             json={"name": "示例客户"},
         )
         assert private_candidates.status_code == 200
-        assert private_candidates.json()["items"][0] == candidate
+        candidate = private_candidates.json()["items"][0]
 
         response = client.post(
             f"/api/insurance-review/v1/customers/{candidate['external_customer_id']}/reviews",
@@ -173,8 +173,10 @@ def test_bridge_refuses_to_overwrite_manual_policy_review(tmp_path: Path) -> Non
     auth = {"Authorization": f"Bearer {TOKEN}"}
 
     with TestClient(app) as client:
-        candidate = client.get(
-            "/api/insurance-review/v1/customer-candidates?name=示例客户", headers=auth
+        candidate = client.post(
+            "/api/insurance-review/v1/customer-candidates",
+            headers=auth,
+            json={"name": "示例客户"},
         ).json()["items"][0]
         response = client.post(
             f"/api/insurance-review/v1/customers/{candidate['external_customer_id']}/reviews",

@@ -99,6 +99,9 @@ class ExtractedPages(list[str]):
 
 
 def _extract_pages(path: Path, password: str, reader: PdfReader) -> ExtractedPages:
+    max_pages = int(os.getenv("APP_MAX_PDF_PAGES", "200"))
+    if len(reader.pages) > max_pages:
+        raise UnsupportedReportError(f"PDF 页数超过上限（最多 {max_pages} 页），请拆分后上传")
     pages = ExtractedPages([normalize_text(page.extract_text() or "") for page in reader.pages])
     candidates = [index for index, text in enumerate(pages) if len(text.strip()) < 80]
     if not candidates:
@@ -108,7 +111,11 @@ def _extract_pages(path: Path, password: str, reader: PdfReader) -> ExtractedPag
             if document.needs_pass and not document.authenticate(password):
                 raise PDFPasswordError("PDF 密码错误")
             languages = os.getenv("APP_OCR_LANGUAGES", "chi_sim+eng")
-            for index in candidates:
+            ocr_page_limit = int(os.getenv("APP_MAX_OCR_PAGES", "60"))
+            for processed_ocr, index in enumerate(candidates):
+                if processed_ocr >= ocr_page_limit:
+                    pages.unverified_ocr_pages.append(index + 1)
+                    continue
                 page = document[index]
                 if not page.get_images():
                     continue
@@ -677,20 +684,56 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
                 policies[policy_number] = selected
             else:
                 policies[policy_number] = dict(policy)
+        report_signature = (
+            tuple(sorted(item.get("policy_number") or "" for item in report.policies)),
+            tuple(
+                sorted(
+                    (item.get("month") or "", str(parse_money(item.get("amount"))))
+                    for item in report.schedules
+                )
+            ),
+        )
         for schedule in report.schedules:
             month = schedule["month"]
             existing_schedule = schedules.get(month)
             if not existing_schedule:
-                schedules[month] = dict(schedule)
+                entry = dict(schedule)
+                entry["_source_signatures"] = {report_signature}
+                schedules[month] = entry
                 continue
+            seen_signatures = existing_schedule.setdefault("_source_signatures", set())
+            if report_signature in seen_signatures:
+                # Exact duplicate report: deduplicate cleanly.
+                continue
+            existing_policies = set(existing_schedule.get("policy_numbers", []))
+            incoming_policies = set(schedule.get("policy_numbers", []))
             existing_amount = parse_money(existing_schedule.get("amount"))
             incoming_amount = parse_money(schedule.get("amount"))
-            same_amount = existing_amount is not None and existing_amount == incoming_amount
-            if same_amount:
-                existing_schedule["policy_numbers"] = sorted(
-                    set(existing_schedule.get("policy_numbers", []))
-                    | set(schedule.get("policy_numbers", []))
+            disjoint_policies = (
+                bool(existing_policies)
+                and bool(incoming_policies)
+                and existing_policies.isdisjoint(incoming_policies)
+            )
+            if disjoint_policies and existing_amount is not None and incoming_amount is not None:
+                # Distinct source reports covering different policies in the same month:
+                # combine line items and sum amounts deterministically.
+                seen_signatures.add(report_signature)
+                existing_schedule["amount"] = sum_money([existing_amount, incoming_amount])
+                existing_schedule["line_items"] = [
+                    *(existing_schedule.get("line_items") or []),
+                    *(schedule.get("line_items") or []),
+                ]
+                existing_schedule["line_items_complete"] = bool(
+                    existing_schedule.get("line_items_complete")
+                ) and bool(schedule.get("line_items_complete"))
+                existing_schedule["policy_numbers"] = sorted(existing_policies | incoming_policies)
+                existing_schedule["source_pages"] = sorted(
+                    set(existing_schedule.get("source_pages") or [])
+                    | set(schedule.get("source_pages") or [])
                 )
+            elif existing_amount is not None and existing_amount == incoming_amount:
+                seen_signatures.add(report_signature)
+                existing_schedule["policy_numbers"] = sorted(existing_policies | incoming_policies)
             else:
                 issues.append(
                     {
@@ -701,6 +744,8 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
                         "amounts": [existing_schedule.get("amount"), schedule.get("amount")],
                     }
                 )
+    for item in schedules.values():
+        item.pop("_source_signatures", None)
     summary = dict(reports[0].summary)
     merged_policies = list(policies.values())
     summary["policy_count"] = len(merged_policies)

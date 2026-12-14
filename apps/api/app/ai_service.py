@@ -85,11 +85,16 @@ def analysis_input(review: Review) -> dict[str, Any]:
         )
         aliases[str(member.get("name") or "")] = alias
 
+    ordered_aliases = sorted(
+        ((name, alias) for name, alias in aliases.items() if name),
+        key=lambda item: len(item[0]),
+        reverse=True,
+    )
+
     def deidentify(value: Any) -> Any:
         if isinstance(value, str):
-            for name, alias in aliases.items():
-                if name:
-                    value = value.replace(name, alias)
+            for name, alias in ordered_aliases:
+                value = value.replace(name, alias)
             return value
         if isinstance(value, list):
             return [deidentify(item) for item in value]
@@ -107,8 +112,8 @@ def analysis_input(review: Review) -> dict[str, Any]:
             "expiryDate": item.get("expiry_date"),
             "paymentFrequency": item.get("payment_frequency"),
             "paymentPeriod": item.get("payment_period"),
-            "totalPaid": item.get("total_paid", 0),
-            "cashValue": item.get("cash_value", 0),
+            "totalPaid": item.get("total_paid"),
+            "cashValue": item.get("cash_value"),
             "sourcePages": item.get("source_pages") or [],
         }
         for index, item in enumerate(review.policies_json)

@@ -65,7 +65,7 @@ def test_report_view_builds_member_matrix_categories_and_schedule() -> None:
     assert view["insights"]["version"] == "deterministic-v2"
     assert len(view["educationCards"]) == 6
     assert len(view["allocationCards"]) == 6
-    assert view["allocationCards"][0]["account"] == "家庭责任账户"
+    assert view["allocationCards"][0]["account"] == "家庭责任"
     assert len(view["rateContext"]["accounts"]) == 4
     assert "不构成" in view["rateContext"]["disclaimer"]
     assert len(view["insights"]["checklist"]) == 10

@@ -168,7 +168,26 @@ def login(
     return principal_for(account)
 
 
-def logout(response: Response) -> None:
+def logout(
+    response: Response,
+    token: str | None = None,
+    settings: Settings | None = None,
+    db: Session | None = None,
+) -> None:
+    if token and settings and db and not settings.auth_disabled:
+        payload = _verify(token, settings.session_secret)
+        if payload:
+            account_id = str(payload.get("uid") or "")
+            if not account_id and hmac.compare_digest(
+                normalize_username(str(payload.get("sub") or "")),
+                normalize_username(settings.admin_username),
+            ):
+                account_id = LEGACY_ADMIN_ID
+            account = db.get(UserAccount, account_id) if account_id else None
+            if account and account.is_active:
+                account.session_version += 1
+                db.add(account)
+                db.commit()
     response.delete_cookie(COOKIE_NAME, path="/")
 
 

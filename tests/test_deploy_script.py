@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import os
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -14,7 +15,10 @@ NEW_API = "ghcr.io/example/policy-review-api@sha256:" + "3" * 64
 NEW_WEB = "ghcr.io/example/policy-review-web@sha256:" + "4" * 64
 
 
-@pytest.mark.skipif(os.name == "nt", reason="deployment script is exercised by Linux CI")
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("flock") is None,
+    reason="deployment script requires Linux flock (exercised by Linux CI)",
+)
 def test_failed_release_rolls_back_without_running_old_migration(tmp_path: Path) -> None:
     app_dir = tmp_path / "app"
     app_dir.mkdir()
@@ -103,7 +107,10 @@ printf '%s' "$count" > "$CURL_COUNT"
     assert "RELEASE_VERSION=v0.5.1" in state_text
 
 
-@pytest.mark.skipif(os.name == "nt", reason="deployment script is exercised by Linux CI")
+@pytest.mark.skipif(
+    os.name == "nt" or shutil.which("flock") is None,
+    reason="deployment script requires Linux flock (exercised by Linux CI)",
+)
 def test_failed_v063_release_never_rolls_back_across_tenant_migration(
     tmp_path: Path,
 ) -> None:

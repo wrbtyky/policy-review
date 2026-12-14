@@ -3,6 +3,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 from typing import Any, Protocol
+from urllib.parse import quote
 
 import httpx
 from sqlalchemy.orm import Session
@@ -102,6 +103,16 @@ def rank_candidates(
     return sorted(ranked, key=lambda item: item["evidence"]["score"], reverse=True)
 
 
+_EXTERNAL_ID_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
+def _safe_external_id(value: str, label: str = "外部标识") -> str:
+    cleaned = str(value or "").strip()
+    if not cleaned or ".." in cleaned or not _EXTERNAL_ID_PATTERN.fullmatch(cleaned):
+        raise IntegrationUnavailable(f"{label}格式无效")
+    return quote(cleaned, safe="")
+
+
 class HermesConnector(CustomerRepository, ReviewRepository):
     """Adapter for the versioned Hermes contract; disabled until phase-two configuration."""
 
@@ -132,27 +143,45 @@ class HermesConnector(CustomerRepository, ReviewRepository):
             "/customer-candidates",
             json={key: value for key, value in query.__dict__.items() if value},
         )
-        return [CustomerCandidateRecord(**item) for item in data.get("items", [])]
+        if not isinstance(data, dict) or not isinstance(data.get("items", []), list):
+            raise IntegrationUnavailable("Hermes 返回的客户候选格式异常")
+        try:
+            return [CustomerCandidateRecord(**item) for item in data.get("items", [])]
+        except (TypeError, ValueError, KeyError) as exc:
+            raise IntegrationUnavailable("Hermes 返回的客户候选字段不完整") from exc
 
     def get_customer(self, external_customer_id: str) -> CustomerCandidateRecord:
-        return CustomerCandidateRecord(**self._request("GET", f"/customers/{external_customer_id}"))
+        safe_id = _safe_external_id(external_customer_id, "外部客户标识")
+        data = self._request("GET", f"/customers/{safe_id}")
+        if not isinstance(data, dict):
+            raise IntegrationUnavailable("Hermes 返回的客户资料格式异常")
+        try:
+            return CustomerCandidateRecord(**data)
+        except (TypeError, ValueError, KeyError) as exc:
+            raise IntegrationUnavailable("Hermes 返回的客户资料字段不完整") from exc
 
     def append_review(
         self, external_customer_id: str, payload: dict[str, Any], idempotency_key: str
     ) -> str:
+        safe_id = _safe_external_id(external_customer_id, "外部客户标识")
         data = self._request(
             "POST",
-            f"/customers/{external_customer_id}/reviews",
+            f"/customers/{safe_id}/reviews",
             json=payload,
             headers={**self.headers, "Idempotency-Key": idempotency_key},
         )
+        if not isinstance(data, dict) or not data.get("external_review_id"):
+            raise IntegrationUnavailable("Hermes 未返回有效的归档编号")
         return str(data["external_review_id"])
 
     def get_sync_status(self, external_review_id: str) -> str:
         return self.get_sync_details(external_review_id).status
 
     def get_sync_details(self, external_review_id: str) -> SyncStatusRecord:
-        data = self._request("GET", f"/reviews/{external_review_id}")
+        safe_id = _safe_external_id(external_review_id, "外部归档标识")
+        data = self._request("GET", f"/reviews/{safe_id}")
+        if not isinstance(data, dict) or not data.get("status"):
+            raise IntegrationUnavailable("Hermes 返回的同步状态格式异常")
         status = str(data["status"])
         return SyncStatusRecord(
             status=status,
@@ -165,7 +194,8 @@ class HermesConnector(CustomerRepository, ReviewRepository):
         )
 
     def withdraw_review(self, external_review_id: str) -> None:
-        self._request("DELETE", f"/reviews/{external_review_id}")
+        safe_id = _safe_external_id(external_review_id, "外部归档标识")
+        self._request("DELETE", f"/reviews/{safe_id}")
 
 
 def connector_configured(settings: Settings, account: UserAccount) -> bool:

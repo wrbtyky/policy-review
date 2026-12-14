@@ -221,9 +221,9 @@ def test_upload_unlock_review_and_confirm() -> None:
         assert b"AES-GCM" in html.content
         assert b"Content-Security-Policy" in html.content
         assert b"money(s.amount)])))}" in html.content
-        assert "家庭保险资产配置推荐".encode() in html.content
+        assert "按保障功能看现有保单".encode() in html.content
         assert b"rateContext" in html.content
-        assert "保障优化建议".encode() in html.content
+        assert "建议先核对的事项".encode() in html.content
 
         deleted = client.delete(f"/api/v1/customers/{review['customer_id']}")
         assert deleted.status_code == 200

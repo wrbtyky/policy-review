@@ -15,7 +15,9 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Query, Request
+from fastapi import BackgroundTasks, Depends, FastAPI, Header, HTTPException, Request
+
+from .config import read_env_or_file
 
 MANAGED_MARKER = "<!-- managed-by: policy-review-crm-bridge/v1 -->"
 UNTRUSTED_DATA_MARKER = (
@@ -855,7 +857,9 @@ def create_app(
 ) -> FastAPI:
     customers_root = root or Path(os.getenv("HERMES_CUSTOMERS_DIR", "/data/hermes-customers"))
     token = (
-        service_token if service_token is not None else os.getenv("HERMES_CRM_SERVICE_TOKEN", "")
+        service_token
+        if service_token is not None
+        else (read_env_or_file("HERMES_CRM_SERVICE_TOKEN", "") or "")
     )
     memory_url = (
         nowledge_base_url
@@ -870,7 +874,13 @@ def create_app(
         else None
     )
     store = FileCustomerStore(customers_root, memory_client)
-    application = FastAPI(title="Hermes File CRM Bridge", version="1.1.0")
+    application = FastAPI(
+        title="Hermes File CRM Bridge",
+        version="1.1.0",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url=None,
+    )
     application.state.store = store
 
     def authorize(request: Request) -> None:
@@ -886,16 +896,6 @@ def create_app(
             "configured": bool(token) and store.configured(),
             "nowledge_mem": "enabled" if memory_client else "disabled",
         }
-
-    @application.get(
-        "/api/insurance-review/v1/customer-candidates",
-        dependencies=[Depends(authorize)],
-    )
-    def customer_candidates(name: str = Query(min_length=1, max_length=120)):
-        try:
-            return {"items": store.search(name)}
-        except CustomerIdentityConflict as exc:
-            raise HTTPException(status_code=409, detail="客户目录身份发生冲突") from exc
 
     @application.post(
         "/api/insurance-review/v1/customer-candidates",
