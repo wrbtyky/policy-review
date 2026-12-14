@@ -1,6 +1,18 @@
 {$APP_DOMAIN} {
   encode zstd gzip
-  # 服务器公网 80 已由 acli/Hermes 管理，只通过公网 443 的 TLS-ALPN 申请证书。
+  # 结构化访问日志：脱敏查询字符串与敏感请求头，避免泄露任何客户参数或 Cookie。
+  log {
+    output stdout
+    format filter {
+      wrap json
+      fields {
+        request>uri_query delete
+        request>headers>Cookie delete
+        request>headers>Authorization delete
+      }
+    }
+  }
+  # 保留既有公网 443 TLS-ALPN 兼容；迁移 Mac mini 时推荐使用 Caddyfile.tunnel + Cloudflare Tunnel。
   tls {
     issuer acme {
       disable_http_challenge
@@ -15,10 +27,17 @@
     Content-Security-Policy "default-src 'self'; base-uri 'self'; object-src 'none'; frame-ancestors 'none'; form-action 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; script-src 'self' 'wasm-unsafe-eval'; worker-src 'self'; connect-src 'self'"
   }
 
-  handle /api/* {
-    # 在 FastAPI 开始解析 multipart 之前拒绝超大请求。
+  # 仅上传接口放开 210MB；其余 JSON 接口严格限制在 2MB 以内。
+  handle /api/v1/review-jobs {
     request_body {
       max_size 210MB
+    }
+    reverse_proxy api:8000
+  }
+
+  handle /api/* {
+    request_body {
+      max_size 2MB
     }
     reverse_proxy api:8000
   }

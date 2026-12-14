@@ -18,7 +18,7 @@ import type {
 
 const SourcePDF = lazy(() => import("./components/SourcePDF"));
 
-const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "0.7.0").replace(/^v/, "");
+const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "0.8.0").replace(/^v/, "");
 const BUILD_RELEASED_AT = import.meta.env.VITE_RELEASED_AT || null;
 
 const dateLabel = (value?: string | null, withTime = false) => {

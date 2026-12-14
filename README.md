@@ -89,15 +89,15 @@ npm run dev
 
 - [零代码经验部署、升级、备份、恢复与回滚](docs/DEPLOYMENT_ZH.md)
 - [Hermes 客户资料与可选 AI 集成](docs/HERMES_INTEGRATION_ZH.md)
-- [v0.6.2 发布说明](docs/RELEASE_0.6.2_ZH.md)
-- [v0.6.3 多账号测试版说明](docs/RELEASE_0.6.3_ZH.md)
+- [v0.6.2 发布说明](docs/history/RELEASE_0.6.2_ZH.md)
+- [v0.6.3 多账号测试版说明](docs/history/RELEASE_0.6.3_ZH.md)
 - [v0.6.3 傻瓜式升级与朋友测试](docs/UPGRADE_0.6.3_ZH.md)
 - [v0.6.4 页面与缴费核对升级](docs/UPGRADE_0.6.4_ZH.md)
-- [v0.6.1 发布说明](docs/RELEASE_0.6.1_ZH.md)
-- [v0.6.0 安全升级说明](docs/RELEASE_0.6.0_ZH.md)
+- [v0.6.1 发布说明](docs/history/RELEASE_0.6.1_ZH.md)
+- [v0.6.0 安全升级说明](docs/history/RELEASE_0.6.0_ZH.md)
 - [私密真实报告回归测试](docs/PRIVATE_REGRESSION_ZH.md)
 - [当前实施状态](IMPLEMENTATION_STATUS.md)
 - [第一阶段事实可信与可复核](docs/PHASE1_TRUSTED_REVIEW.md)
 - [一次性异地备份与恢复记录](docs/OFFSITE_RECOVERY_0.6.6_ZH.md)
 
-`docs/HOTFIX_*.md` 与旧版本升级说明是历史记录；它们不是将 v0.6.6 降级或重新初始化备份的操作指令。
+`docs/history/` 下的历史热修与旧版本发布说明仅供追溯，详见 [CHANGELOG.md](CHANGELOG.md)；它们不是降级或重新初始化备份的操作指令。

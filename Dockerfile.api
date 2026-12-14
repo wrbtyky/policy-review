@@ -23,6 +23,7 @@ WORKDIR /app
 COPY --chown=10001:10001 pyproject.toml uv.lock ./
 RUN uv sync --frozen --no-dev
 COPY --chown=10001:10001 apps/api ./apps/api
+COPY --chown=10001:10001 design/tokens.json ./design/tokens.json
 COPY --chown=10001:10001 alembic.ini ./
 COPY --chown=10001:10001 migrations ./migrations
 

@@ -1,0 +1,22 @@
+# Standalone slim image for Hermes File CRM Bridge (no OCR/PDF/ReportLab runtime).
+# Constraint: run strictly as a single instance (in-process customer lock).
+FROM python:3.12-slim-bookworm
+
+ENV PYTHONDONTWRITEBYTECODE=1 \
+    PYTHONUNBUFFERED=1 \
+    PYTHONPATH=/app/apps/api
+
+RUN pip install --no-cache-dir \
+      "fastapi==0.139.0" \
+      "uvicorn[standard]==0.51.0" \
+    && groupadd --gid 10001 policy-review \
+    && useradd --uid 10001 --gid 10001 --no-create-home --home-dir /app policy-review
+
+WORKDIR /app
+COPY --chown=10001:10001 apps/api/app/__init__.py ./apps/api/app/__init__.py
+COPY --chown=10001:10001 apps/api/app/config.py ./apps/api/app/config.py
+COPY --chown=10001:10001 apps/api/app/crm_bridge.py ./apps/api/app/crm_bridge.py
+
+USER 10001:10001
+EXPOSE 8791
+CMD ["uvicorn", "app.crm_bridge:app", "--host", "0.0.0.0", "--port", "8791", "--no-access-log"]

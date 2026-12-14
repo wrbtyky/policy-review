@@ -22,6 +22,8 @@ jobs:
       - name: Verify tagged commit belongs to main
         run: git merge-base --is-ancestor "$GITHUB_SHA" "origin/main"
       - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
       - uses: actions/setup-node@v4
         with:
           node-version: "22"
@@ -46,6 +48,7 @@ jobs:
       - name: Test and build frontend
         working-directory: apps/web
         run: npm ci && npm test && npm run build
+      - uses: docker/setup-qemu-action@v3
       - uses: docker/setup-buildx-action@v3
       - uses: docker/login-action@v3
         with:
@@ -62,7 +65,7 @@ jobs:
         with:
           context: .
           file: Dockerfile.api
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: |
             ghcr.io/${{ steps.names.outputs.owner }}/policy-review-api:${{ github.ref_name }}
@@ -77,7 +80,7 @@ jobs:
         uses: docker/build-push-action@v6
         with:
           context: apps/web
-          platforms: linux/amd64
+          platforms: linux/amd64,linux/arm64
           push: true
           tags: |
             ghcr.io/${{ steps.names.outputs.owner }}/policy-review-web:${{ github.ref_name }}
@@ -88,11 +91,26 @@ jobs:
             VITE_RELEASED_AT=${{ steps.release_meta.outputs.released_at }}
           provenance: mode=max
           sbom: true
+      - name: Build and publish slim Hermes Bridge image
+        id: bridge
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          file: Dockerfile.bridge
+          platforms: linux/amd64,linux/arm64
+          push: true
+          tags: |
+            ghcr.io/${{ steps.names.outputs.owner }}/policy-review-bridge:${{ github.ref_name }}
+            ghcr.io/${{ steps.names.outputs.owner }}/policy-review-bridge:sha-${{ github.sha }}
+          labels: org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+          provenance: mode=max
+          sbom: true
       - name: Write immutable release manifest
         shell: bash
         env:
           API_DIGEST: ${{ steps.api.outputs.digest }}
           WEB_DIGEST: ${{ steps.web.outputs.digest }}
+          BRIDGE_DIGEST: ${{ steps.bridge.outputs.digest }}
           OWNER: ${{ steps.names.outputs.owner }}
           RELEASED_AT: ${{ steps.release_meta.outputs.released_at }}
         run: |
@@ -102,8 +120,10 @@ jobs:
               "version": os.environ["GITHUB_REF_NAME"],
               "commit": os.environ["GITHUB_SHA"],
               "releasedAt": os.environ["RELEASED_AT"],
+              "platforms": ["linux/amd64", "linux/arm64"],
               "apiImage": f"ghcr.io/{os.environ['OWNER']}/policy-review-api@{os.environ['API_DIGEST']}",
               "webImage": f"ghcr.io/{os.environ['OWNER']}/policy-review-web@{os.environ['WEB_DIGEST']}",
+              "bridgeImage": f"ghcr.io/{os.environ['OWNER']}/policy-review-bridge@{os.environ['BRIDGE_DIGEST']}",
           }
           with open("release-manifest.json", "w", encoding="utf-8") as handle:
               json.dump(manifest, handle, ensure_ascii=False, indent=2)

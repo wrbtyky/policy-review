@@ -1,0 +1,69 @@
+# Mac mini Linux VM (OrbStack / Colima) + Cloudflare Tunnel overlay.
+# Usage:
+#   docker compose -f docker-compose.yml -f docker-compose.tunnel.yml --env-file .env.production up -d
+#
+# Security properties:
+# - Zero public host ports opened on Caddy (no port 80/443 exposed).
+# - TLS terminates at Cloudflare Edge; cloudflared connects outbound only.
+# - hermes-bridge runs the slim non-root image on an internal bridge network (no network_mode: host).
+
+services:
+  caddy:
+    ports: !reset []
+    volumes:
+      - ./Caddyfile.tunnel:/etc/caddy/Caddyfile:ro
+      - caddy_data:/data
+      - caddy_config:/config
+
+  cloudflared:
+    image: cloudflare/cloudflared:2025.4.0
+    restart: unless-stopped
+    read_only: true
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    command:
+      - tunnel
+      - --no-autoupdate
+      - run
+    environment:
+      TUNNEL_TOKEN_FILE: /run/secrets/cloudflare_tunnel_token
+    secrets:
+      - cloudflare_tunnel_token
+    depends_on:
+      - caddy
+    networks:
+      - edge
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    logging:
+      driver: local
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  hermes-bridge:
+    image: ${POLICY_REVIEW_BRIDGE_IMAGE:-ghcr.io/example/policy-review-bridge:latest}
+    network_mode: !reset null
+    networks:
+      - internal
+    deploy:
+      replicas: 1
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    environment:
+      HERMES_CUSTOMERS_DIR: /data/hermes-customers
+      HERMES_CRM_SERVICE_TOKEN_FILE: /run/secrets/hermes_crm_service_token
+      NOWLEDGE_MEM_BASE_URL: ${NOWLEDGE_MEM_BASE_URL:-}
+    secrets:
+      - hermes_crm_service_token
+
+secrets:
+  cloudflare_tunnel_token:
+    file: ${CLOUDFLARE_TUNNEL_TOKEN_FILE:-./secrets/cloudflare_tunnel_token}

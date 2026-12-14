@@ -4,10 +4,14 @@
 .npm-cache
 .pytest_cache
 .ruff_cache
+.tmp
+.vite
 data
 tmp
 output
 release
+tests/private
+docs/private
 apps/web/node_modules
 apps/web/dist
 .env

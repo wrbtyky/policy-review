@@ -1,6 +1,6 @@
 [project]
 name = "policy-review"
-version = "0.7.0"
+version = "0.8.0"
 description = "移动端优先的保单检视、人工校验与有依据 AI 解读系统"
 requires-python = ">=3.11"
 dependencies = [
