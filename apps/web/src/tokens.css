@@ -1,56 +1,47 @@
 :root {
-  /* Private Wealth Editorial Palette — synced with design/tokens.json */
-  --ink: #0F1F38;
-  --ink-deep: #091426;
-  --ink-soft: #344865;
-  --brass: #9A7438;
-  --brass-hover: #83602B;
-  --brass-soft: #FAF6EE;
-  --brass-border: rgba(154, 116, 56, 0.24);
-  --paper: #F7F5F0;
+  /* Apple High-Contrast Design Tokens — synced with design/tokens.json */
+  --ink: #1D1D1F;
+  --ink-deep: #000000;
+  --ink-soft: #424245;
+  --accent: #0071E3;
+  --accent-hover: #0077ED;
+  --accent-soft: #EBF4FF;
+  --accent-border: rgba(0, 113, 227, 0.28);
+
+  --paper: #F5F5F7;
   --card: #FFFFFF;
-  --subtle: #F2EFE9;
-  --border: #E6E2DA;
-  --border-subtle: rgba(15, 31, 56, 0.08);
-  --text: #182230;
-  --muted: #667085;
+  --subtle: #E8E8ED;
+  --border: #D2D2D7;
+  --border-subtle: rgba(0, 0, 0, 0.08);
+  --text: #1D1D1F;
+  --muted: #515154;
 
-  /* Quiet Semantic Tints (WCAG AA) */
-  --confirmed: #146C43;
-  --confirmed-bg: #ECF7F1;
-  --confirmed-border: #B7DFC9;
-  --pending: #A15C07;
-  --pending-bg: #FEF6E7;
-  --pending-border: #F2D29B;
-  --attention: #A61B29;
-  --attention-bg: #FDF2F2;
-  --attention-border: #F3C0C5;
-  --unseen: #98A2B3;
-  --unseen-bg: #F5F6F8;
+  /* Apple System Semantic Colors (High-Contrast WCAG AA+) */
+  --confirmed: #1D8A4E;
+  --confirmed-bg: #EAF8EF;
+  --confirmed-border: #A8DFBE;
+  --pending: #B85C00;
+  --pending-bg: #FFF4E5;
+  --pending-border: #F5C78E;
+  --attention: #D70015;
+  --attention-bg: #FFECEC;
+  --attention-border: #F6B3BA;
+  --unseen: #6E6E73;
+  --unseen-bg: #F0F0F5;
 
-  /* Category palette (AA contrast with white text) */
-  --cat-critical: #86203B;
-  --cat-medical: #1A5D8F;
-  --cat-life: #0F1F38;
-  --cat-accident: #A64B08;
-  --cat-wealth: #845E1C;
-  --cat-nursing: #583A8C;
-  --cat-other: #4F5A69;
-
-  /* Typography */
-  --font-sans: "PingFang SC", "SF Pro Display", "HarmonyOS Sans SC", "Noto Sans CJK SC", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-serif: "Songti SC", "STSong", "Noto Serif SC", "Source Han Serif SC", Georgia, serif;
+  /* Apple Typography — SF Pro + PingFang SC */
+  --font-sans: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "PingFang SC", "Helvetica Neue", "Noto Sans CJK SC", sans-serif;
   --font-mono: "SF Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
 
-  /* Shadows */
-  --shadow-xs: 0 1px 2px rgba(15, 31, 56, 0.04);
-  --shadow-sm: 0 1px 2px rgba(15, 31, 56, 0.04), 0 6px 20px -8px rgba(15, 31, 56, 0.08);
-  --shadow-md: 0 4px 12px rgba(15, 31, 56, 0.06), 0 18px 36px -14px rgba(15, 31, 56, 0.12);
-  --shadow-lg: 0 16px 48px rgba(9, 20, 38, 0.22);
+  /* Crisp Apple Elevation */
+  --shadow-xs: 0 1px 2px rgba(0, 0, 0, 0.05);
+  --shadow-sm: 0 2px 10px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-md: 0 8px 30px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
+  --shadow-lg: 0 20px 50px rgba(0, 0, 0, 0.18);
 
-  /* Radii & transitions */
-  --radius-xs: 8px;
-  --radius-sm: 12px;
-  --radius-lg: 18px;
-  --ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --radius-xs: 10px;
+  --radius-sm: 14px;
+  --radius-lg: 20px;
+  --pill: 980px;
+  --ease: cubic-bezier(0.25, 0.1, 0.25, 1);
 }

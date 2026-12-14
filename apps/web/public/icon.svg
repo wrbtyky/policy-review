@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
-  <rect width="512" height="512" rx="108" fill="#1F3553"/>
-  <rect x="44" y="44" width="424" height="424" rx="82" fill="none" stroke="#B08A3E" stroke-width="12"/>
-  <text x="256" y="316" text-anchor="middle" font-family="PingFang SC, Noto Sans CJK SC, sans-serif" font-size="240" font-weight="600" fill="#F6F4EF">衡</text>
-  <rect x="194" y="388" width="124" height="10" rx="5" fill="#B08A3E"/>
+  <rect width="512" height="512" rx="112" fill="#1D1D1F"/>
+  <rect x="44" y="44" width="424" height="424" rx="86" fill="none" stroke="#0071E3" stroke-width="14"/>
+  <text x="256" y="316" text-anchor="middle" font-family="-apple-system, PingFang SC, Noto Sans CJK SC, sans-serif" font-size="240" font-weight="700" fill="#FFFFFF">衡</text>
+  <rect x="194" y="388" width="124" height="12" rx="6" fill="#0071E3"/>
 </svg>
