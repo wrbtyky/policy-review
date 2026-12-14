@@ -19,13 +19,14 @@ EXPECTED_TABLES = {
     "deletion_jobs",
     "deletion_tombstones",
     "integration_links",
+    "login_rate_limits",
     "review_jobs",
     "reviews",
     "sync_attempts",
     "user_accounts",
     "worker_heartbeats",
 }
-EXPECTED_REVISION = "0004_multi_account"
+EXPECTED_REVISION = "0005_indexes_rate_limits"
 
 
 def test_initial_migration_round_trip(tmp_path, monkeypatch) -> None:

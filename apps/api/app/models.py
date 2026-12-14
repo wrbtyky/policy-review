@@ -9,6 +9,7 @@ from sqlalchemy import (
     Date,
     DateTime,
     ForeignKey,
+    Index,
     Integer,
     String,
     Text,
@@ -129,7 +130,9 @@ class Review(Base):
     __tablename__ = "reviews"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"))
+    customer_id: Mapped[str] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True
+    )
     status: Mapped[str] = mapped_column(String(32), default="draft")
     summary_json: Mapped[dict] = mapped_column(JSON, default=dict)
     policies_json: Mapped[list] = mapped_column(JSON, default=list)
@@ -156,7 +159,9 @@ class AISession(Base):
     __tablename__ = "ai_sessions"
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"))
+    review_id: Mapped[str] = mapped_column(
+        ForeignKey("reviews.id", ondelete="CASCADE"), index=True
+    )
     snapshot_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     model: Mapped[str] = mapped_column(String(80))
     reasoning_effort: Mapped[str] = mapped_column(String(24), default="medium")
@@ -227,7 +232,9 @@ class IntegrationLink(Base):
     )
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    customer_id: Mapped[str] = mapped_column(ForeignKey("customers.id", ondelete="CASCADE"))
+    customer_id: Mapped[str] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True
+    )
     source_system: Mapped[str] = mapped_column(String(80), default="hermes")
     external_customer_id: Mapped[str] = mapped_column(String(128))
     confirmed_by: Mapped[str] = mapped_column(String(120), default="admin")
@@ -239,7 +246,9 @@ class SyncAttempt(Base):
     __table_args__ = (UniqueConstraint("idempotency_key"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
-    review_id: Mapped[str] = mapped_column(ForeignKey("reviews.id", ondelete="CASCADE"))
+    review_id: Mapped[str] = mapped_column(
+        ForeignKey("reviews.id", ondelete="CASCADE"), index=True
+    )
     idempotency_key: Mapped[str] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(32), default="pending")
     file_status: Mapped[str] = mapped_column(String(32), default="pending")
@@ -258,6 +267,7 @@ class DeletionJob(Base):
     """Durable, retryable deletion of local and connected customer data."""
 
     __tablename__ = "deletion_jobs"
+    __table_args__ = (Index("ix_deletion_jobs_account_status", "account_id", "status"),)
 
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
     account_id: Mapped[str] = mapped_column(
@@ -297,6 +307,17 @@ class WorkerHeartbeat(Base):
     service_name: Mapped[str] = mapped_column(String(80), primary_key=True)
     last_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     details_json: Mapped[dict] = mapped_column(JSON, default=dict)
+
+
+class LoginRateLimit(Base):
+    __tablename__ = "login_rate_limits"
+
+    bucket_key: Mapped[str] = mapped_column(String(160), primary_key=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    window_started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
 
 
 class AuditEvent(Base):

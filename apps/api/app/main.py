@@ -27,7 +27,7 @@ from fastapi import (
 )
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -68,7 +68,6 @@ from .integrations import (
 from .model_gateway import ModelGatewayError
 from .models import (
     DELETED_USERNAME_PREFIX,
-    LEGACY_ADMIN_ID,
     AccountInvitation,
     AgentProfile,
     AIAccessGrant,
@@ -77,13 +76,14 @@ from .models import (
     Customer,
     DeletionJob,
     IntegrationLink,
+    LoginRateLimit,
     Review,
     ReviewJob,
     SyncAttempt,
     UserAccount,
 )
 from .release_meta import application_version, release_metadata
-from .reports import render_encrypted_html, render_long_png, render_pdf
+from .reports import render_encrypted_html, render_long_png, render_pdf, render_summary_png
 from .review_domain import normalize_review_data
 from .schemas import (
     AccountUpdate,
@@ -115,10 +115,13 @@ from .services import (
     run_temp_storage_sweeper,
     serialize_review,
 )
+from .tenancy import integration_source as _integration_source
+from .tenancy import owned_review as _owned_review_scoped
 
 CONSENT_VERSION = "privacy-v4"
 LOGIN_WINDOW_SECONDS = 10 * 60
 LOGIN_MAX_FAILURES = 5
+LOGIN_ACCOUNT_MAX_FAILURES = 10
 LOGIN_MAX_TRACKED_CLIENTS = 10_000
 _login_failures: dict[str, list[float]] = defaultdict(list)
 _login_failure_lock = Lock()
@@ -349,10 +352,10 @@ def auth_login(
     db: Session = Depends(get_db),
 ):
     client_ip = request.client.host if request.client else "unknown"
-    # Throttle the client, not an attacker-controlled username. Otherwise one
-    # source can rotate usernames to bypass the cap and create unbounded keys.
     client_key = client_ip
+    account_bucket_key = f"acct:{normalize_username(payload.username)}"
     now = time.monotonic()
+    utc_now = datetime.now(UTC)
     with _login_failure_lock:
         _prune_login_failures(now)
         if client_key not in _login_failures and len(_login_failures) >= LOGIN_MAX_TRACKED_CLIENTS:
@@ -363,14 +366,38 @@ def auth_login(
         recent = _login_failures[client_key]
         if len(recent) >= LOGIN_MAX_FAILURES:
             raise HTTPException(status_code=429, detail="登录失败次数过多，请十分钟后重试")
+    db_bucket = db.get(LoginRateLimit, account_bucket_key)
+    if db_bucket is not None:
+        window_start = _as_utc(db_bucket.window_started_at)
+        if (utc_now - window_start).total_seconds() > LOGIN_WINDOW_SECONDS:
+            db.delete(db_bucket)
+            db.commit()
+            db_bucket = None
+        elif db_bucket.attempts >= LOGIN_ACCOUNT_MAX_FAILURES:
+            raise HTTPException(status_code=429, detail="该账号登录失败次数过多，请十分钟后重试")
     try:
         principal = login(payload, response, config, db)
     except HTTPException:
         with _login_failure_lock:
             _login_failures[client_key].append(now)
+        if db_bucket is None:
+            db_bucket = LoginRateLimit(
+                bucket_key=account_bucket_key,
+                attempts=1,
+                window_started_at=utc_now,
+                updated_at=utc_now,
+            )
+            db.add(db_bucket)
+        else:
+            db_bucket.attempts += 1
+            db_bucket.updated_at = utc_now
+        db.commit()
         raise
     with _login_failure_lock:
         _login_failures.pop(client_key, None)
+    if db_bucket is not None:
+        db.delete(db_bucket)
+        db.commit()
     account = db.get(UserAccount, principal.account_id)
     assert account is not None
     return {"ok": True, "account": _account_payload(account, config)}
@@ -392,10 +419,6 @@ def _account_payload(account: UserAccount, config: Settings) -> dict:
         "role": account.role,
         "hermesConnected": connector_configured(config, account),
     }
-
-
-def _integration_source(account_id: str) -> str:
-    return "hermes" if account_id == LEGACY_ADMIN_ID else f"hermes:{account_id}"
 
 
 @app.post("/api/v1/auth/register", status_code=201)
@@ -478,6 +501,12 @@ def auth_register(
 @app.get("/api/v1/admin/accounts")
 def admin_accounts(_: AdminPrincipal, db: Session = Depends(get_db)):
     accounts = db.query(UserAccount).order_by(UserAccount.created_at.desc()).all()
+    counts = dict(
+        db.query(Customer.account_id, func.count(Customer.id))
+        .group_by(Customer.account_id)
+        .all()
+    )
+    current_settings = get_settings()
     return [
         {
             "id": item.id,
@@ -490,8 +519,8 @@ def admin_accounts(_: AdminPrincipal, db: Session = Depends(get_db)):
             "deletionRequestedAt": item.deletion_requested_at,
             "deletedAt": item.deleted_at,
             "hermesConnectorKey": item.hermes_connector_key,
-            "hermesConnected": connector_configured(get_settings(), item),
-            "customerCount": db.query(Customer).filter_by(account_id=item.id).count(),
+            "hermesConnected": connector_configured(current_settings, item),
+            "customerCount": int(counts.get(item.id, 0)),
         }
         for item in accounts
     ]
@@ -1049,14 +1078,7 @@ def _owned_review(
     *,
     for_update: bool = False,
 ) -> Review | None:
-    query = (
-        db.query(Review)
-        .join(Customer, Customer.id == Review.customer_id)
-        .filter(Review.id == review_id, Customer.account_id == principal.account_id)
-    )
-    if for_update:
-        query = query.with_for_update()
-    return query.one_or_none()
+    return _owned_review_scoped(db, review_id, principal, for_update=for_update)
 
 
 def _require_if_match(review: Review, value: str | None) -> None:
@@ -1508,9 +1530,12 @@ def export_review(
     elif payload.format == "png":
         content = render_long_png(review, profile)
         media_type, suffix = "image/png", "png"
+    elif payload.format == "summary_png":
+        content = render_summary_png(review, profile)
+        media_type, suffix = "image/png", "summary.png"
     else:
         if not payload.password:
-            raise HTTPException(status_code=400, detail="离线 HTML 必须设置至少 6 位密码")
+            raise HTTPException(status_code=400, detail="离线 HTML 必须设置至少 8 位密码")
         try:
             content = render_encrypted_html(review, profile, payload.password)
         except ValueError as exc:

@@ -4,16 +4,17 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from .design_tokens import CATEGORY_COLORS
 from .money import format_money, sum_money
 
 CATEGORY_META = [
-    ("critical", "重疾险", "重大疾病与疾病保障", "#8B1E3F"),
-    ("medical", "医疗险", "医疗费用与住院保障", "#2878B5"),
-    ("life", "人寿险", "身故与定期寿险", "#223B67"),
-    ("accident", "意外险", "意外伤害保障", "#E47A21"),
-    ("wealth", "年金/两全（储蓄类）", "年金、养老、教育与两全", "#B08A3E"),
-    ("nursing", "护理险", "失能与护理保障", "#7652B5"),
-    ("other", "其他", "暂未归入六大类", "#667085"),
+    ("critical", "重疾险", "重大疾病与疾病保障", CATEGORY_COLORS["critical"]),
+    ("medical", "医疗险", "医疗费用与住院保障", CATEGORY_COLORS["medical"]),
+    ("life", "人寿险", "身故与定期寿险", CATEGORY_COLORS["life"]),
+    ("accident", "意外险", "意外伤害保障", CATEGORY_COLORS["accident"]),
+    ("wealth", "年金/两全（储蓄类）", "年金、养老、教育与两全", CATEGORY_COLORS["wealth"]),
+    ("nursing", "护理险", "失能与护理保障", CATEGORY_COLORS["nursing"]),
+    ("other", "其他", "暂未归入六大类", CATEGORY_COLORS["other"]),
 ]
 COVERAGE_META = [
     ("death", "身故责任"),
@@ -625,6 +626,27 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
         )
 
     insights = _build_insights(members, policies, summary, missing)
+    top_items = [
+        {
+            "member": member["name"],
+            "priority": item["priority"],
+            "priorityLabel": item.get("priorityLabel")
+            or PRIORITY_LABELS.get(item["priority"], "再确认"),
+            "text": item["text"],
+        }
+        for member in insights["memberAttention"]
+        for item in member["items"]
+    ]
+    rank_map = {"P0": 0, "P1": 1, "P2": 2}
+    top_items.sort(key=lambda entry: rank_map.get(entry["priority"], 9))
+    sections = [
+        {"number": "一", "key": "overview", "title": "一页看懂与保单结构"},
+        {"number": "二", "key": "matrix", "title": "家庭成员 × 险种矩阵"},
+        {"number": "三", "key": "cashflow", "title": "未来缴费与家庭现金流"},
+        {"number": "四", "key": "insights", "title": "家庭保障状况梳理与长期资金说明"},
+        {"number": "五", "key": "details", "title": "分类保单明细表"},
+        {"number": "六", "key": "appendix", "title": "附录：险种功能与核对说明"},
+    ]
     return {
         "categories": categories,
         "members": members,
@@ -637,6 +659,12 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
         "allocationCards": allocation_cards,
         "rateContext": RATE_CONTEXT,
         "insights": insights,
+        "sections": sections,
+        "executiveSummary": {
+            "topItems": top_items[:3],
+            "reportDate": summary.get("report_date") or "待确认",
+            "policyCount": summary.get("policy_count"),
+        },
         "dataQuality": missing,
         "classificationNote": (
             "险种结构按主险名称和类别归类；家庭矩阵同时扫描附加险。存在相关保单不代表保障额度充足。"

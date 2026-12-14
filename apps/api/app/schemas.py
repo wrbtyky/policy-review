@@ -265,7 +265,7 @@ class AIAnalysisResponse(BaseModel):
 
 
 class ExportRequest(BaseModel):
-    format: Literal["pdf", "png", "html"]
+    format: Literal["pdf", "png", "summary_png", "html"]
     password: str | None = Field(default=None, min_length=8, max_length=128)
 
 

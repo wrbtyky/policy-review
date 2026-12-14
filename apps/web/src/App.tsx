@@ -1,8 +1,12 @@
 import { FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {api, ApiError, apiResponse, setUnauthorizedHandler} from "./api";
+import ConsentScreen from "./components/ConsentScreen";
+import ExportPanel, {type ExportFormat} from "./components/ExportPanel";
 import PolicyEditor from "./components/PolicyEditor";
 import PremiumReconciliationEditor from "./components/PremiumReconciliationEditor";
+import Toast from "./components/Toast";
+import WorkflowStepper from "./components/WorkflowStepper";
 import {money} from "./currency";
 import {pollDeletionJob, pollReviewJob} from "./polling";
 import type {
@@ -14,9 +18,7 @@ import type {
 
 const SourcePDF = lazy(() => import("./components/SourcePDF"));
 
-type ExportFormat = "pdf" | "png" | "html";
-
-const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "0.6.7").replace(/^v/, "");
+const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "0.7.0").replace(/^v/, "");
 const BUILD_RELEASED_AT = import.meta.env.VITE_RELEASED_AT || null;
 
 const dateLabel = (value?: string | null, withTime = false) => {
@@ -103,6 +105,7 @@ export default function App() {
   const [resetRecoveryKey, setResetRecoveryKey] = useState("");
   const [passwordForm, setPasswordForm] = useState({current: "", next: ""});
   const [showAccountSettings, setShowAccountSettings] = useState(false);
+  const [showDraftPreview, setShowDraftPreview] = useState(false);
   const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
   const [adminInvitations, setAdminInvitations] = useState<AccountInvitation[]>([]);
   const [connectorOptions, setConnectorOptions] = useState<Array<{key: string; kind: string}>>([]);
@@ -522,7 +525,7 @@ export default function App() {
       setMessage("PDF 导出密码至少 8 位；不加密时请清空密码框"); return;
     }
     if (format === "pdf" && !exportPassword && !window.confirm("此 PDF 未设置密码，下载后任何拿到文件的人都可以查看。确认继续导出未加密 PDF？")) return;
-    if (format === "png" && !window.confirm("长图无法设置密码，保存或转发后可能被直接查看。确认继续导出未加密长图？")) return;
+    if ((format === "png" || format === "summary_png") && !window.confirm("长图无法设置密码，保存或转发后可能被直接查看。确认继续导出未加密长图？")) return;
 
     const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent)
       || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -531,9 +534,10 @@ export default function App() {
     setExporting(format);
     setExportElapsed(0);
     const progressTimer = window.setInterval(() => setExportElapsed((value) => value + 1), 1000);
-    setMessage(`正在生成 ${format.toUpperCase()}，请稍候…`);
+    const formatTitle = format === "summary_png" ? "微信摘要长图" : format.toUpperCase();
+    setMessage(`正在生成 ${formatTitle}，请稍候…`);
     try {
-      const password = format === "png" ? null : exportPassword || null;
+      const password = (format === "png" || format === "summary_png") ? null : exportPassword || null;
       const response = await apiResponse(`/api/v1/reviews/${active.id}/exports`, {
         method: "POST", credentials: "include", headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ format, password }),
@@ -554,7 +558,9 @@ export default function App() {
       } else {
         const anchor = document.createElement("a");
         anchor.href = url;
-        anchor.download = `${safeName}-保单检视.${format}`;
+        anchor.download = format === "summary_png"
+          ? `${safeName}-保单速览.png`
+          : `${safeName}-保单检视.${format}`;
         anchor.style.display = "none";
         document.body.appendChild(anchor);
         anchor.click();
@@ -757,8 +763,7 @@ export default function App() {
     }
   }
 
-  async function acceptConsent(event: FormEvent) {
-    event.preventDefault();
+  async function acceptConsent() {
     if (!CONSENT_ITEMS.every((item) => consents[item.key])) return;
     if (!account) return;
     window.sessionStorage.setItem(consentStorageKey(account.id), CONSENT_VERSION);
@@ -781,11 +786,11 @@ export default function App() {
   if (!authenticated && authLink.reset) return <main className="auth-screen"><form className="auth-card" onSubmit={resetAccountPassword}><span className="eyebrow">ONE-TIME RESET</span><h1>重置登录密码</h1><p>{message}</p><label>本人恢复密钥<input type="password" autoComplete="off" required minLength={32} value={resetRecoveryKey} onChange={(event) => setResetRecoveryKey(event.target.value)} /></label><label>新密码（至少 12 位）<input type="password" autoComplete="new-password" required minLength={12} value={resetPassword} onChange={(event) => setResetPassword(event.target.value)} /></label><button>重置并登录</button><small>必须同时具有管理员生成的一次性链接和测试者本人保存的恢复密钥。管理员单独不能重置或登录测试者账号。</small><VersionStamp meta={appMeta} /></form></main>;
   if (!authenticated) return <main className="auth-screen"><form className="auth-card" onSubmit={signIn}><span className="eyebrow">PRIVATE POLICY REVIEW</span><h1>登录衡见</h1><p>{message}</p><label>账号<input autoComplete="username" required value={loginForm.username} onChange={(event) => setLoginForm({...loginForm, username: event.target.value})} /></label><label>密码<input type="password" autoComplete="current-password" required value={loginForm.password} onChange={(event) => setLoginForm({...loginForm, password: event.target.value})} /></label><label>动态验证码（管理员如已配置）<input inputMode="numeric" autoComplete="one-time-code" value={loginForm.totp} onChange={(event) => setLoginForm({...loginForm, totp: event.target.value})} /></label><button>安全登录</button><VersionStamp meta={appMeta} /></form></main>;
   if (recoveryKey) return <main className="auth-screen"><section className="auth-card"><span className="eyebrow">ACCOUNT RECOVERY</span><h1>保存本人恢复密钥</h1><p>该密钥只显示这一次，服务器仅保存不可逆哈希，管理员也无法查看。以后重置密码时必须使用。</p><label>恢复密钥<input aria-label="恢复密钥" readOnly value={recoveryKey} /></label><button type="button" onClick={copyRecoveryKey}>复制恢复密钥</button><button type="button" onClick={() => setRecoveryKey("")}>我已安全保存，继续</button><small>不要把恢复密钥发给管理员；若同时遗失密码和恢复密钥，只能删除旧账号后重新邀请。</small><VersionStamp meta={appMeta} /></section></main>;
-  if (!consentAccepted) return <main className="consent-screen"><form className="consent-card" onSubmit={acceptConsent}><div className="consent-heading"><span className="eyebrow">BEFORE YOU START</span><h1>使用前请确认</h1><p>三项声明必须逐项阅读并勾选，确认后才能进入上传页面。本次确认只在当前浏览器会话内有效。</p></div><div className="consent-list">{CONSENT_ITEMS.map((item, index) => <label className={consents[item.key] ? "consent-item checked" : "consent-item"} key={item.key}><input type="checkbox" checked={Boolean(consents[item.key])} onChange={(event) => setConsents({...consents, [item.key]: event.target.checked})} /><span><b>{index + 1}. {item.title}</b><small>{item.text}</small></span></label>)}</div><button disabled={!CONSENT_ITEMS.every((item) => consents[item.key])}>我已阅读并同意以上三项声明</button><VersionStamp meta={appMeta} /></form></main>;
+  if (!consentAccepted) return <ConsentScreen checks={consents} onToggle={(key, checked) => setConsents({...consents, [key]: checked})} onAccept={() => void acceptConsent()} versionStamp={<VersionStamp meta={appMeta} />} />;
 
   return <main>
     <header className="topbar">
-      <div><span className="eyebrow">POLICY REVIEW</span><h1>衡见</h1></div>
+      <div><span className="eyebrow">衡见 · 独立保单检视</span><h1>衡见</h1></div>
       <div className="top-actions"><VersionStamp meta={appMeta} /><span className="privacy">{account?.displayName || account?.username} · 账号独立隔离</span><button onClick={() => setShowAgent(!showAgent)}>顾问信息</button>{!authDisabled && <button onClick={() => { const next = !showAccountSettings; setShowAccountSettings(next); if (next && isAdmin) void loadAdminSettings(); }}>账号设置</button>}{!authDisabled && <button className="subtle" onClick={signOut}>退出</button>}</div>
     </header>
     {updateAvailable && <div className="update-banner" role="status"><span>系统已发布 v{appMeta?.version}，当前页面仍是 v{BUILD_VERSION}。</span><button onClick={reloadForUpdate}>更新并刷新</button></div>}
@@ -807,7 +812,7 @@ export default function App() {
       <div><p className="eyebrow">让复杂保单回到清晰事实</p><h2>保单检视工作台</h2><p className="hero-subtitle">上传 PDF，核对数据并导出清晰报告。</p><p aria-live="polite" role="status">{message}</p></div>
       <form className="upload" onSubmit={upload}>
         <label>选择加密 PDF<input ref={uploadInputRef} type="file" accept="application/pdf" multiple onChange={(event) => setFiles(Array.from(event.target.files || []))} /></label>
-        {files.map((file, index) => <label key={`${file.name}-${index}`}>{file.name}<input type="password" value={passwords[index] || ""} onChange={(event) => setPasswords({...passwords, [index]: event.target.value})} placeholder="密码只在本次任务内存中使用" /></label>)}
+        {files.map((file, index) => <label key={`${file.name}-${index}`}>PDF 打开密码 · {file.name}<input type="password" value={passwords[index] || ""} onChange={(event) => setPasswords({...passwords, [index]: event.target.value})} placeholder="密码只在本次任务内存中使用" /></label>)}
         <button disabled={busy || !files.length}>{busy ? "正在处理" : "开始检视"}</button>
         {busy && <button className="cancel-processing" type="button" onClick={cancelProcessing}>停止等待</button>}
       </form>
@@ -817,12 +822,22 @@ export default function App() {
       <article>
         {!active ? <div className="empty"><span>01</span><h3>从原始 PDF 开始</h3><p>上传保单 PDF，系统先读出金额和日期，你核对无误后再出报告。</p></div> : <>
           <div className="report-head"><div><span className="eyebrow">保障全景</span><h2>{active.customer_name}</h2></div><div className="report-head-actions"><span className={`status ${active.status}`}>{active.status === "confirmed" ? "已确认" : "待校验"}</span><button className="delete-customer" disabled={hermesBusy} onClick={deleteCustomer}>删除客户资料</button></div></div>
+          <WorkflowStepper status={active.status} unresolvedCount={unresolved.length} synced={hermesStatus?.sync?.status === "synced"} />
           <div className="metrics"><div><small>本次列示保单</small><strong>{active.summary.policy_count ?? "待核实"}</strong>{active.summary.policy_count != null && <span>张</span>}</div><div><small>累计已交</small><strong>{money(active.summary.total_paid)}</strong></div><div><small>现金价值</small><strong>{money(active.summary.cash_value)}</strong></div><div><small>账户价值</small><strong>{money(active.summary.account_value)}</strong></div><div><small>未来一年待交</small><strong>{money(active.summary.next_year_premium)}</strong></div></div>
           {active.status === "draft" && <div className="review-controls"><div><label>确认客户姓名<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} /></label><button onClick={saveCustomerName}>保存姓名</button></div><p>解析结果必须由营销员确认后才能导出。</p></div>}
           {active.status === "draft" && <PolicyEditor review={active} saving={policySaving} onSave={savePolicies} onInspectSource={setSourceTarget} />}
           {active.issues.length > 0 && <div className="issues"><b>发布前请核对</b>{active.issues.map((issue, index) => <div className={issue.resolved ? "issue resolved" : "issue"} key={index}><p>{issue.message}</p>{issue.source_pages?.length ? <button type="button" onClick={() => setSourceTarget({source_file_id: issue.source_file_id, page: issue.source_pages![0], label: "待核实事项来源"})}>查看问题原文 P{issue.source_pages[0]}</button> : null}{active.status === "draft" && !issue.resolved && issue.severity !== "info" && <button onClick={() => resolveIssue(index)}>已对照原报告确认</button>}{issue.resolved && <span>已确认</span>}</div>)}</div>}
           {active.status === "draft" && <button className="confirm" disabled={unresolved.length > 0} onClick={confirmReview}>{unresolved.length ? `还有 ${unresolved.length} 项待确认` : "确认数据并生成快照"}</button>}
-          {active.status === "confirmed" && <div className="exports"><div><h3>导出正式报告</h3><p>PDF 密码可选；未填写时会导出未加密文件。离线 HTML 必须设置密码，长图始终未加密。</p>{exporting && <strong className="export-progress" role="status">正在生成 {exporting.toUpperCase()} · 已等待 {exportElapsed} 秒，请不要重复点击</strong>}</div><input type="password" value={exportPassword} onChange={(event) => setExportPassword(event.target.value)} placeholder="PDF 可选密码 · HTML 必填" /><div><button disabled={exporting !== null} onClick={() => download("pdf")}>{exporting === "pdf" ? `生成中 ${exportElapsed}s` : exportPassword ? "加密 PDF" : "PDF（未加密）"}</button><button className="unencrypted-export" disabled={exporting !== null} onClick={() => download("png")}>{exporting === "png" ? `生成中 ${exportElapsed}s` : "长图（未加密）"}</button><button disabled={exporting !== null} onClick={() => download("html")}>{exporting === "html" ? `生成中 ${exportElapsed}s` : "加密 HTML"}</button></div></div>}
+          {active.status === "confirmed" && <ExportPanel exportPassword={exportPassword} onPasswordChange={setExportPassword} exporting={exporting} exportElapsed={exportElapsed} onDownload={(fmt) => void download(fmt)} />}
+          {active.status === "draft" && (active.schedules.length > 0 || active.summary.premium_reconciliation) && <section className="panorama-section" id="payment-view">
+            <div className="panorama-title"><div><span>校验</span><h3>未来一年缴费核对</h3></div><p>请先确认缴费口径，再点击确认快照。</p></div>
+            <PremiumReconciliationEditor review={active} saving={premiumSaving} onSave={savePremiumReconciliation} onInspectSource={setSourceTarget} />
+          </section>}
+          {active.status === "draft" && <div className="draft-preview-toggle">
+            <span>当前处于“逐单校验”草稿阶段；下方报告预览默认收起以减少翻页，可随时展开。</span>
+            <button type="button" onClick={() => setShowDraftPreview((open) => !open)}>{showDraftPreview ? "收起报告预览" : "展开完整报告预览"}</button>
+          </div>}
+          {(active.status === "confirmed" || showDraftPreview) && <>
           <nav className="report-tabs" aria-label="保单检视视角">
             <a href="#portfolio-view">保单结构</a><a href="#family-view">家庭成员</a><a href="#analysis-view">自动解读</a><a href="#payment-view">缴费计划</a><a href="#policy-list-view">保单清单</a>
           </nav>
@@ -831,18 +846,15 @@ export default function App() {
             <div className="panorama-title"><div><span>01</span><h3>保单结构总览</h3></div><p>按主险名称与类别进行确定性归类，仅表示存在相关保单，不代表保障额度充足。</p></div>
             <div className="category-grid">{reportView.categories.map((category) => <div className="category-card" style={{"--category-color": category.color} as CSSProperties} key={category.key}><b>{category.label}</b><small>{category.description}</small><strong>{category.count} 张</strong><span>涉及 {category.memberCount} 位家庭成员</span></div>)}</div>
             {reportView.coverageRows.length > 0 && <><div className="subsection-title"><h4>保障责任汇总</h4><span>来自原报告汇总页</span></div><div className="coverage-grid">{reportView.coverageRows.map((item) => <div key={item.key}><span>{item.label}</span><b>{String(item.value)}</b></div>)}</div></>}
-            <div className="subsection-title"><h4>六类保障解决什么问题</h4><span>通用知识，不构成个性化投保建议</span></div>
-            <div className="education-grid">{reportView.educationCards.map((item) => <div className="education-card" style={{"--category-color": reportView.categories.find((category) => category.key === item.key)?.color || "#667085"} as CSSProperties} key={item.key}><div><b>{item.label}</b><span>{item.slogan}</span></div><ul>{item.functions.map((value) => <li key={value}>{value}</li>)}</ul><p>{item.verify}</p></div>)}</div>
             <div className="subsection-title"><h4>按保障功能看现有保单</h4><span>按功能分层的检视框架，不提供具体产品方案或个性化保额</span></div>
-            <div className="allocation-grid">{reportView.allocationCards.map((item) => <div className={`allocation-card ${item.status}`} key={item.key}><div><span>{item.account}</span><b>{item.label}</b></div><p>{item.purpose}</p><strong>{item.evidence}</strong>{item.pending > 0 && <em>{item.pending} 位出现报告汇总为 0，需优先核对</em>}<small>{item.reviewFocus}</small></div>)}</div>
+            <div className="allocation-grid">{reportView.allocationCards.map((item) => <div className={`allocation-card ${item.status}`} key={item.key}><div><span>{item.account}</span><b>{item.label}</b></div><p>{item.purpose}</p><strong>{item.evidence}</strong>{item.pending > 0 && <em>{item.pending} 位出现原报告记为 0，需优先核对</em>}<small>{item.reviewFocus}</small></div>)}</div>
+            <details className="appendix-block"><summary>附录：六类保障分别解决什么问题（通用知识）</summary><div className="education-grid">{reportView.educationCards.map((item) => <div className="education-card" style={{"--category-color": reportView.categories.find((category) => category.key === item.key)?.color || "#667085"} as CSSProperties} key={item.key}><div><b>{item.label}</b><span>{item.slogan}</span></div><ul>{item.functions.map((value) => <li key={value}>{value}</li>)}</ul><p>{item.verify}</p></div>)}</div></details>
           </section>
 
           <section className="panorama-section" id="family-view">
-            <div className="panorama-title"><div><span>02</span><h3>家庭成员保障视角</h3></div><p>先看每位家庭成员有哪些保单，再通过矩阵横向对比六大险种。</p></div>
-            <div className="member-cards">{reportView.members.map((member) => <div className="member-card" key={member.name}><div><b>{member.name}</b><span>{member.policyCount} 张保单</span></div>{reportView.matrixCategoryKeys.map((key) => <p key={key}><span>{reportView.matrixCategoryLabels[key]}</span><b className={`coverage-status ${member.coverage[key].status}`}>{member.coverage[key].label}</b></p>)}</div>)}</div>
-            <div className="subsection-title"><h4>家庭成员 × 险种矩阵</h4><span>可左右滑动查看</span></div>
-            <div className="matrix-legend"><span className="confirmed">明确金额</span><span className="present">有保单，保额待确认</span><span className="reported_zero">原报告记为 0，待核实</span><span className="not_seen">本次资料未见</span></div>
-            <div className="data-table-wrap"><table className="matrix-table"><thead><tr><th>家庭成员</th>{reportView.matrixCategoryKeys.map((key) => <th key={key}>{reportView.matrixCategoryLabels[key]}</th>)}</tr></thead><tbody>{reportView.members.map((member) => <tr key={member.name}><th>{member.name}<small>{member.policyCount} 张</small></th>{reportView.matrixCategoryKeys.map((key) => <td key={key} className={member.coverage[key].status}>{member.coverage[key].label}</td>)}</tr>)}</tbody></table></div>
+            <div className="panorama-title"><div><span>02</span><h3>家庭成员 × 险种矩阵</h3></div><p>同时扫描主险与附加险；“—”表示本次资料未见对应保单，不代表没有其他保障。</p></div>
+            <div className="matrix-legend"><span className="confirmed">明确金额</span><span className="present">有保单，保额待确认</span><span className="reported_zero">原报告记为 0，待核实</span><span className="not_seen">— 本次资料未见</span></div>
+            <div className="data-table-wrap"><table className="matrix-table"><thead><tr><th>家庭成员</th>{reportView.matrixCategoryKeys.map((key) => <th key={key}>{reportView.matrixCategoryLabels[key]}</th>)}</tr></thead><tbody>{reportView.members.map((member) => <tr key={member.name}><th>{member.name}<small>{member.policyCount} 张</small></th>{reportView.matrixCategoryKeys.map((key) => <td key={key} className={member.coverage[key].status}>{member.coverage[key].status === "not_seen" ? "—" : member.coverage[key].label}</td>)}</tr>)}</tbody></table></div>
           </section>
 
           <section className="panorama-section" id="analysis-view">
@@ -860,7 +872,7 @@ export default function App() {
             {aiAnalysis?.approved && <div className="approved-ai"><div><span>已由保险顾问人工确认</span><h4>AI 深度解读</h4><p>{aiAnalysis.draft.summary}</p></div><div className="approved-ai-claims">{aiAnalysis.draft.claims.map((claim, index) => <article key={`${claim.title}-${index}`}><span>{({info: "提示", attention: "需关注", important: "重要"} as const)[claim.severity]}</span><b>{claim.title}</b><p>{claim.content}</p>{claim.uncertainty && <em>待确认：{claim.uncertainty}</em>}</article>)}</div><p className="analysis-disclaimer">{aiAnalysis.draft.disclaimer}</p></div>}
           </section>
 
-          {active.schedules.length > 0 && <section className="panorama-section" id="payment-view">
+          {active.status === "confirmed" && active.schedules.length > 0 && <section className="panorama-section" id="payment-view">
             <div className="panorama-title"><div><span>04</span><h3>未来缴费与家庭现金流</h3></div><p>同时展示未来一年和未来十年待交费，是否形成压力仍需结合家庭收入与负债。</p></div>
             <div className="cashflow-metrics"><div><span>未来一年待交</span><b>{money(active.summary.next_year_premium)}</b></div><div><span>未来十年待交</span><b>{money(active.summary.future_ten_year_premium)}</b></div><div><span>未来全部待交</span><b>{money(active.summary.future_total_premium)}</b></div></div>
             <PremiumReconciliationEditor review={active} saving={premiumSaving} onSave={savePremiumReconciliation} onInspectSource={setSourceTarget} />
@@ -868,9 +880,10 @@ export default function App() {
           </section>}
 
           <section className="panorama-section" id="policy-list-view">
-            <div className="panorama-title"><div><span>05</span><h3>分类保单明细表</h3></div><p>采用原系统的表格式呈现，可按险种快速查找每一张保单。</p></div>
+            <div className="panorama-title"><div><span>05</span><h3>分类保单明细表</h3></div><p>按险种快速查找每一张保单。</p></div>
             {reportView.categories.map((category) => <details className="policy-group" open key={category.key} style={{"--category-color": category.color} as CSSProperties}><summary>{category.label}（共 {category.count} 张）<span>{category.description}</span></summary><div className="data-table-wrap"><table className="policy-table"><thead><tr><th>被保人</th><th>投保人</th><th>保单号</th><th>保单名称</th><th>保险公司</th><th>生效日期</th><th>满期日期</th><th>交费频率</th><th>交费期间</th><th>累计已交</th><th>现金价值</th></tr></thead><tbody>{category.policies.map((policy) => <tr key={policy.policy_number}><td>{policy.insured || "待确认"}</td><td>{policy.applicant || "待确认"}</td><td><code>{policy.policy_number}</code></td><td>{policy.product_name || "产品名称待确认"}</td><td>{policy.insurer || "待确认"}</td><td>{policy.effective_date || "待确认"}</td><td>{policy.expiry_date || "待确认"}</td><td>{policy.payment_frequency || "待确认"}</td><td>{policy.payment_period || "待确认"}</td><td className="number-cell">{money(policy.total_paid)}</td><td className="number-cell">{money(policy.cash_value)}</td></tr>)}</tbody></table></div></details>)}
           </section>
+          </>}
           {isAdmin && <section className="ai-workbench">
             <div className="workbench-heading"><span>可选增值 · 授权后使用</span><h3>AI 补充解读</h3><p>只把已审核的去标识化结构化数据发送到 Hermes；原 PDF、PDF 密码和页面图片不会发送。</p></div>
             {!aiStatus?.configured && <div className="feature-notice"><b>AI 服务尚未连接</b><p>基础解析、校验和导出不受影响。服务器配置 Hermes 模型网关后即可启用授权。</p></div>}
@@ -917,6 +930,19 @@ export default function App() {
       </article>
     </section>
     {active && sourceTarget && <Suspense fallback={<p role="status">正在加载本机原文对照…</p>}><SourcePDF key={`${active.id}-${sourceTarget.source_file_id || ""}-${sourceTarget.page}`} documents={active.summary.source_documents || []} files={localSources?.reviewId === active.id ? localSources.files : {}} target={sourceTarget} onClose={() => setSourceTarget(null)} /></Suspense>}
+    {active && <div className="mobile-sticky-bar" aria-label="快捷操作">
+      {active.status === "draft" ? (
+        <button type="button" disabled={unresolved.length > 0} onClick={confirmReview}>
+          {unresolved.length ? `还有 ${unresolved.length} 项待确认` : "确认数据并生成快照"}
+        </button>
+      ) : (
+        <>
+          <button type="button" className="secondary" disabled={exporting !== null} onClick={() => void download("summary_png")}>微信摘要图</button>
+          <a href="#export-panel">更多导出</a>
+        </>
+      )}
+    </div>}
+    <Toast message={message} onDismiss={() => setMessage("")} />
     <footer className="app-footer"><VersionStamp meta={appMeta} /><span>非保险公司官方系统 · 结论仅供参考与研究</span></footer>
   </main>;
 }

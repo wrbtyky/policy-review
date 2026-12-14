@@ -9,7 +9,7 @@ def application_version() -> str:
     try:
         return package_version("policy-review")
     except PackageNotFoundError:  # pragma: no cover - unpackaged source tree
-        return "0.6.7"
+        return "0.7.0"
 
 
 def release_metadata() -> dict[str, str | None]:
