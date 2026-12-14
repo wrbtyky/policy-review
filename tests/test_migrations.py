@@ -15,18 +15,20 @@ EXPECTED_TABLES = {
     "ai_messages",
     "ai_sessions",
     "audit_events",
+    "clause_references",
     "customers",
     "deletion_jobs",
     "deletion_tombstones",
     "integration_links",
     "login_rate_limits",
+    "policy_deadlines",
     "review_jobs",
     "reviews",
     "sync_attempts",
     "user_accounts",
     "worker_heartbeats",
 }
-EXPECTED_REVISION = "0005_indexes_rate_limits"
+EXPECTED_REVISION = "0006_service_loop_v1"
 
 
 def test_initial_migration_round_trip(tmp_path, monkeypatch) -> None:

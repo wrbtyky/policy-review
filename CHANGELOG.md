@@ -2,6 +2,14 @@
 
 历史热修与早期版本记录已归档至 `docs/history/`。当前运行状态与验收门禁以 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) 为准。
 
+## v1.0.0 — 长期服务闭环与条款核对工作台
+- **关键时点追踪闭环**（`deadlines.py` + `policy_deadlines`）：确定性提取续保/满期、月度应交、60 天宽限期与团险到期提醒；严格执行 `待提醒 → 已通知 → 客户已确认 → 已办妥` 闭环，标记“已办妥”必须填写办理凭证（落实“已通知不等于已办妥”）。
+- **家庭档案增量对比**（`review_diff.py`）：同一客户多次检视自动对比新增、未见及字段变动保单与核心金额差值。
+- **团险衔接视图**：自动识别团体保单并输出到期倒计时与医疗险转换/续保核对清单。
+- **条款原文对照库**（`clause_references`）：按合同条款编号分别登记并核验保障范围、病房标准与除外责任，严格区分版本，未核对条目显式标记“需核对合同原文”。
+- 数据库迁移升级至 `0006_service_loop_v1`，全部新接口强制租户隔离（跨账号返回 `404`）并在账号/客户删除时级联清理。
+- **如实边界**：软件工程、设计体验、运维底座与合成测试已达 v1.0.0；第一阶段“未参与开发真实 PDF 样本 + 保险实务人员独立复核签字”仍待用户提供材料后补齐。
+
 ## v0.8.0 — 平台迁移、Cloudflare Tunnel 与运维底座
 - 发布流水线升级为 `linux/amd64` + `linux/arm64` 双架构镜像，并新增独立精简 `Dockerfile.bridge`。
 - 新增 `docker-compose.tunnel.yml`、`Caddyfile.tunnel` 和 `.env.tunnel.example`，支持 Mac mini Linux VM 零公网端口 Cloudflare Tunnel 接入。

@@ -15,9 +15,11 @@ from .models import (
     AgentProfile,
     AIAccessGrant,
     AuditEvent,
+    ClauseReference,
     Customer,
     DeletionJob,
     DeletionTombstone,
+    PolicyDeadline,
     Review,
     ReviewJob,
     UserAccount,
@@ -161,6 +163,12 @@ def finalize_deleted_accounts(db: Session) -> int:
             continue
         old_username = account.username
         db.query(AgentProfile).filter_by(account_id=account.id).delete(
+            synchronize_session=False
+        )
+        db.query(PolicyDeadline).filter_by(account_id=account.id).delete(
+            synchronize_session=False
+        )
+        db.query(ClauseReference).filter_by(account_id=account.id).delete(
             synchronize_session=False
         )
         db.query(AIAccessGrant).filter_by(username=old_username).delete(

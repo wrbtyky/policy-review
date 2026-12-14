@@ -85,6 +85,7 @@ from .models import (
 from .release_meta import application_version, release_metadata
 from .reports import render_encrypted_html, render_long_png, render_pdf, render_summary_png
 from .review_domain import normalize_review_data
+from .routers.service_loop import router as service_loop_router
 from .schemas import (
     AccountUpdate,
     AgentProfileUpdate,
@@ -198,6 +199,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.include_router(service_loop_router)
 
 
 @app.middleware("http")

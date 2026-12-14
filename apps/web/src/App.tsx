@@ -5,6 +5,7 @@ import ConsentScreen from "./components/ConsentScreen";
 import ExportPanel, {type ExportFormat} from "./components/ExportPanel";
 import PolicyEditor from "./components/PolicyEditor";
 import PremiumReconciliationEditor from "./components/PremiumReconciliationEditor";
+import ServiceLoopPanel from "./components/ServiceLoopPanel";
 import Toast from "./components/Toast";
 import WorkflowStepper from "./components/WorkflowStepper";
 import {money} from "./currency";
@@ -18,7 +19,7 @@ import type {
 
 const SourcePDF = lazy(() => import("./components/SourcePDF"));
 
-const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "0.8.0").replace(/^v/, "");
+const BUILD_VERSION = (import.meta.env.VITE_APP_VERSION || "1.0.0").replace(/^v/, "");
 const BUILD_RELEASED_AT = import.meta.env.VITE_RELEASED_AT || null;
 
 const dateLabel = (value?: string | null, withTime = false) => {
@@ -884,6 +885,7 @@ export default function App() {
             {reportView.categories.map((category) => <details className="policy-group" open key={category.key} style={{"--category-color": category.color} as CSSProperties}><summary>{category.label}（共 {category.count} 张）<span>{category.description}</span></summary><div className="data-table-wrap"><table className="policy-table"><thead><tr><th>被保人</th><th>投保人</th><th>保单号</th><th>保单名称</th><th>保险公司</th><th>生效日期</th><th>满期日期</th><th>交费频率</th><th>交费期间</th><th>累计已交</th><th>现金价值</th></tr></thead><tbody>{category.policies.map((policy) => <tr key={policy.policy_number}><td>{policy.insured || "待确认"}</td><td>{policy.applicant || "待确认"}</td><td><code>{policy.policy_number}</code></td><td>{policy.product_name || "产品名称待确认"}</td><td>{policy.insurer || "待确认"}</td><td>{policy.effective_date || "待确认"}</td><td>{policy.expiry_date || "待确认"}</td><td>{policy.payment_frequency || "待确认"}</td><td>{policy.payment_period || "待确认"}</td><td className="number-cell">{money(policy.total_paid)}</td><td className="number-cell">{money(policy.cash_value)}</td></tr>)}</tbody></table></div></details>)}
           </section>
           </>}
+          <ServiceLoopPanel review={active} onMessage={setMessage} />
           {isAdmin && <section className="ai-workbench">
             <div className="workbench-heading"><span>可选增值 · 授权后使用</span><h3>AI 补充解读</h3><p>只把已审核的去标识化结构化数据发送到 Hermes；原 PDF、PDF 密码和页面图片不会发送。</p></div>
             {!aiStatus?.configured && <div className="feature-notice"><b>AI 服务尚未连接</b><p>基础解析、校验和导出不受影响。服务器配置 Hermes 模型网关后即可启用授权。</p></div>}

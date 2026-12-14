@@ -359,6 +359,100 @@ h1, h2, h3, h4, h5 {
   border-color: var(--ink);
 }
 
+.service-loop-body { display: grid; gap: 14px; }
+.service-loop-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.service-loop-toolbar button {
+  padding: 9px 15px;
+  border-radius: var(--radius-sm);
+  border: 0;
+  background: var(--ink);
+  color: #ffffff;
+  font-weight: 600;
+  cursor: pointer;
+}
+.deadline-list { display: grid; gap: 10px; }
+.deadline-card {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-left: 5px solid var(--ink);
+  border-radius: var(--radius-sm);
+  padding: 14px;
+  display: grid;
+  gap: 8px;
+}
+.deadline-card.overdue { border-left-color: var(--attention); background: var(--attention-bg); }
+.deadline-card.status-completed { border-left-color: var(--confirmed); background: var(--confirmed-bg); }
+.deadline-head { display: flex; justify-content: space-between; align-items: center; gap: 10px; flex-wrap: wrap; }
+.deadline-badge {
+  display: inline-block;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--brass-soft);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  margin-right: 8px;
+}
+.deadline-state { font-size: var(--fs-xs); font-weight: 700; color: var(--pending); }
+.deadline-state.state-completed { color: var(--confirmed); }
+.deadline-meta, .deadline-notes { margin: 0; font-size: var(--fs-xs); color: var(--muted); }
+.deadline-evidence { margin: 0; font-size: var(--fs-xs); color: var(--confirmed); font-weight: 600; }
+.deadline-actions { display: grid; gap: 8px; }
+.deadline-actions input {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+}
+.deadline-actions > div { display: flex; flex-wrap: wrap; gap: 8px; }
+.deadline-actions button {
+  padding: 6px 12px;
+  border-radius: var(--radius-sm);
+  border: 1px solid var(--ink);
+  background: var(--card);
+  color: var(--ink);
+  font-size: var(--fs-xs);
+  font-weight: 600;
+  cursor: pointer;
+}
+.deadline-actions button.done-btn { background: var(--confirmed); border-color: var(--confirmed); color: #ffffff; }
+.service-inline-form {
+  background: var(--paper);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  padding: 14px;
+}
+.service-inline-form h4 { margin: 0 0 10px; font-size: var(--fs-sm); }
+.service-inline-form .form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 8px;
+  align-items: center;
+}
+.service-inline-form input,
+.service-inline-form select {
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  font-size: var(--fs-xs);
+  background: var(--card);
+}
+.service-inline-form button {
+  padding: 9px 14px;
+  border: 0;
+  border-radius: var(--radius-sm);
+  background: var(--brass);
+  color: #ffffff;
+  font-weight: 700;
+  cursor: pointer;
+}
+.diff-metrics { display: flex; flex-wrap: wrap; gap: 10px; font-size: var(--fs-sm); font-weight: 600; color: var(--ink); }
+
 /* Mobile sticky action bar */
 .mobile-sticky-bar {
   display: none;

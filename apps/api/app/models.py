@@ -320,6 +320,70 @@ class LoginRateLimit(Base):
     )
 
 
+class PolicyDeadline(Base):
+    """Account-scoped key policy deadlines with explicit closure tracking."""
+
+    __tablename__ = "policy_deadlines"
+    __table_args__ = (Index("ix_policy_deadlines_account_due", "account_id", "due_date"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="CASCADE"),
+        index=True,
+        default=LEGACY_ADMIN_ID,
+    )
+    customer_id: Mapped[str] = mapped_column(
+        ForeignKey("customers.id", ondelete="CASCADE"), index=True
+    )
+    review_id: Mapped[str | None] = mapped_column(
+        ForeignKey("reviews.id", ondelete="SET NULL"), nullable=True, index=True
+    )
+    source_key: Mapped[str | None] = mapped_column(String(160), nullable=True)
+    policy_number: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    deadline_type: Mapped[str] = mapped_column(String(32), default="custom")
+    title: Mapped[str] = mapped_column(String(200))
+    due_date: Mapped[date] = mapped_column(Date)
+    status: Mapped[str] = mapped_column(String(32), default="pending", index=True)
+    notes: Mapped[str | None] = mapped_column(Text, nullable=True)
+    evidence_note: Mapped[str | None] = mapped_column(Text, nullable=True)
+    notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
+class ClauseReference(Base):
+    """Tenant-scoped verified contract clause binder (never AI-invented)."""
+
+    __tablename__ = "clause_references"
+    __table_args__ = (UniqueConstraint("account_id", "clause_code"),)
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=new_id)
+    account_id: Mapped[str] = mapped_column(
+        ForeignKey("user_accounts.id", ondelete="CASCADE"),
+        index=True,
+        default=LEGACY_ADMIN_ID,
+    )
+    clause_code: Mapped[str] = mapped_column(String(80))
+    product_name: Mapped[str] = mapped_column(String(200))
+    insurer: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    version_year: Mapped[str | None] = mapped_column(String(20), nullable=True)
+    benefit_scope: Mapped[str | None] = mapped_column(Text, nullable=True)
+    ward_standard: Mapped[str | None] = mapped_column(Text, nullable=True)
+    exclusions: Mapped[str | None] = mapped_column(Text, nullable=True)
+    source_doc_note: Mapped[str | None] = mapped_column(String(500), nullable=True)
+    verified: Mapped[bool] = mapped_column(Boolean, default=False)
+    verified_by: Mapped[str | None] = mapped_column(String(120), nullable=True)
+    verified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, onupdate=utcnow
+    )
+
+
 class AuditEvent(Base):
     __tablename__ = "audit_events"
 

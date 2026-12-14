@@ -1845,9 +1845,9 @@ def render_summary_png(review: Review, profile: AgentProfile | None = None) -> b
     draw.text((margin + 18, y + 14), "家庭成员", font=small_font, fill="#FFFFFF")
     for idx, key in enumerate(keys):
         cx = margin + member_col + idx * cat_col
-        draw.text(
-            (cx + 26, y + 14), short_labels.get(key, key), font=small_font, fill="#FFFFFF"
-        )
+        label_text = short_labels.get(key, key)
+        lw = draw.textlength(label_text, font=small_font)
+        draw.text((cx + (cat_col - lw) / 2, y + 14), label_text, font=small_font, fill="#FFFFFF")
     y += 58
     for row_idx, member in enumerate(view["members"][:8]):
         row_bg = "#FFFFFF" if row_idx % 2 == 0 else "#F9FAFB"

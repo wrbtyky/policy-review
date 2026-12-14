@@ -1,6 +1,6 @@
 [project]
 name = "policy-review"
-version = "0.8.0"
+version = "1.0.0"
 description = "移动端优先的保单检视、人工校验与有依据 AI 解读系统"
 requires-python = ">=3.11"
 dependencies = [
@@ -44,4 +44,5 @@ select = ["E", "F", "I", "B", "UP"]
 [tool.ruff.lint.per-file-ignores]
 "apps/api/app/main.py" = ["B008"]
 "apps/api/app/auth.py" = ["B008"]
+"apps/api/app/routers/*.py" = ["B008"]
 "apps/api/app/reports.py" = ["E501"]
