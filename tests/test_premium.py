@@ -19,16 +19,14 @@ def _year_rows(amounts: list[float]) -> list[dict]:
     ]
 
 
-def test_source_pdf_mismatch_preserves_both_li_yang_totals() -> None:
-    schedules = _year_rows(
-        [2093.25, 4289.25, 5053.25, 3400, 0, 1200, 7000, 1150, 14761.55, 307, 6850, 5400]
-    )
+def test_synthetic_mismatch_preserves_independent_totals() -> None:
+    schedules = _year_rows([123.45] * 12)
 
-    result = build_reconciliation(53_304.30, schedules)
+    result = build_reconciliation(1_500.00, schedules)
 
-    assert result["reported_total"] == 53_304.30
-    assert result["schedule_total"] == 51_504.30
-    assert result["difference"] == 1_800.00
+    assert result["reported_total"] == 1_500.00
+    assert result["schedule_total"] == 1_481.40
+    assert result["difference"] == 18.60
     assert result["status"] == "source_inconsistent"
     assert result["requires_confirmation"] is True
 

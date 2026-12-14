@@ -200,8 +200,10 @@ def _cell(value: Any) -> str:
 
 
 def _money(value: Any) -> str:
+    if value in (None, ""):
+        return "待核实"
     try:
-        return f"¥{float(value or 0):,.2f}"
+        return f"¥{float(value):,.2f}"
     except (TypeError, ValueError):
         return "待确认"
 
@@ -725,7 +727,13 @@ class FileCustomerStore:
             "",
             f"- 检视日期：{_cell(review.get('reviewedAt'))}",
             f"- 审核人：{_cell(review.get('reviewedBy'))}",
-            f"- 有效保单：{_cell(summary.get('policy_count'))} 张",
+            f"- 原报告资料时点：{_cell(summary.get('report_date'))}",
+            f"- 审核快照：{_cell(review.get('reviewSnapshotId'))}",
+            f"- 解析器：{_cell(review.get('parserVersion'))}；"
+            f"解读规则：{_cell(review.get('insightRuleVersion'))}",
+            "- 判断边界：已识别事实不等于保障足额；报告时点不证明今天保单有效。"
+            "未核实合同、最新缴费及家庭责任前，不能判断保障缺口。",
+            f"- 本次列示保单：{_cell(summary.get('policy_count'))} 张",
             f"- 累计已交：{_money(summary.get('total_paid'))}",
             f"- 现金价值：{_money(summary.get('cash_value'))}",
             f"- 账户价值：{_money(summary.get('account_value'))}",
@@ -758,9 +766,11 @@ class FileCustomerStore:
             rider_names = [
                 str(item.get("product_name")) for item in riders if item.get("product_name")
             ]
-            protection = _cell(policy.get("category"))
+            protection = _cell(policy.get("coverage_details"))
+            if policy.get("category"):
+                protection += f"；分类仅供检索：{_cell(policy['category'])}"
             if rider_names:
-                protection = f"{protection}；附加险：{'、'.join(rider_names)}"
+                protection += f"；附加险名称（不代表完整责任）：{'、'.join(rider_names)}"
             payment = (
                 " / ".join(
                     value

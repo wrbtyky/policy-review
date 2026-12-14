@@ -6,6 +6,8 @@ export type Issue = {
   message: string;
   severity: "info" | "warning" | "error" | string;
   resolved?: boolean;
+  source_file_id?: string;
+  source_pages?: number[];
 };
 
 export type RiderRecord = {
@@ -26,9 +28,11 @@ export type PolicyRecord = {
   payment_frequency?: string | null;
   payment_period?: string | null;
   coverage_details?: string | null;
-  total_paid: number;
-  cash_value: number;
-  account_value?: number;
+  total_paid: number | null;
+  cash_value: number | null;
+  account_value?: number | null;
+  source_file_id?: string;
+  field_evidence?: Record<string, SourceEvidence[]>;
   beneficiary_type?: "法定" | "指定" | null;
   riders?: RiderRecord[];
   source_pages?: number[];
@@ -39,40 +43,45 @@ export type PolicyRecord = {
 export type ReviewSummary = {
   customer_name?: string;
   report_date?: string | null;
-  policy_count: number;
-  total_paid: number;
-  cash_value: number;
-  account_value: number;
-  next_year_premium: number;
-  reported_next_year_premium?: number;
-  calculated_next_year_premium?: number;
+  policy_count: number | null;
+  total_paid: number | null;
+  cash_value: number | null;
+  account_value: number | null;
+  next_year_premium: number | null;
+  reported_next_year_premium?: number | null;
+  calculated_next_year_premium?: number | null;
+  source_documents?: SourceDocument[];
+  household_members?: string[];
+  family_roster_confirmed?: boolean;
   premium_reconciliation?: PremiumReconciliation;
-  future_ten_year_premium?: number;
-  future_total_premium?: number;
+  future_ten_year_premium?: number | null;
+  future_total_premium?: number | null;
   [key: string]: unknown;
 };
 
 export type ScheduleRecord = {
   month: string;
-  amount: number;
+  amount: number | null;
+  source_file_id?: string;
   policy_numbers?: string[];
   line_items?: PremiumLineItem[];
   line_items_complete?: boolean;
-  calculated_amount?: number;
-  difference?: number;
+  calculated_amount?: number | null;
+  difference?: number | null;
   source_pages?: number[];
   review_state?: "auto" | "edited";
   policyCount?: number;
   policyNumbers?: string[];
   lineItems?: PremiumLineItem[];
   lineItemsComplete?: boolean;
-  calculatedAmount?: number;
+  calculatedAmount?: number | null;
   sourcePages?: number[];
 };
 
 export type PremiumLineItem = {
   policy_number: string;
-  amount: number;
+  amount: number | null;
+  source_file_id?: string;
   insurer?: string | null;
   product_name?: string | null;
   source_page?: number | null;
@@ -80,21 +89,27 @@ export type PremiumLineItem = {
 };
 
 export type PremiumReconciliation = {
-  reported_total: number;
-  schedule_total: number;
-  difference: number;
+  reported_total: number | null;
+  schedule_total: number | null;
+  difference: number | null;
+  verification_complete?: boolean;
+  unverified_months?: string[];
   status: "matched" | "source_inconsistent" | "incomplete" | "month_mismatch" | string;
   expected_months?: string[];
   missing_months?: string[];
   month_differences?: string[];
   selected_basis?: "reported" | "schedule" | null;
-  selected_premium?: number;
+  selected_premium?: number | null;
   confirmed_by?: string | null;
   confirmed_at?: string | null;
   confirmation_note?: string | null;
   source_pages?: number[];
   requires_confirmation?: boolean;
 };
+
+export type SourceDocument = {source_file_id: string; sha256: string; page_count: number; report_date?: string | null};
+export type SourceEvidence = {source_file_id: string; page: number; bbox?: number[] | null};
+export type SourceTarget = {source_file_id?: string; page: number; label: string; bbox?: number[] | null};
 
 export type CategoryView = {
   key: string;
@@ -134,6 +149,7 @@ export type ReviewView = {
   };
   insights: {
     method?: string;
+    assessment?: {status: string; label: string; as_of?: string | null};
     checklist: Array<{key: string; status: string; title: string; finding: string; basis: string}>;
     highlights: string[];
     memberAttention: Array<{name: string; relation: string; items: Array<{priority: string; text: string}>}>;

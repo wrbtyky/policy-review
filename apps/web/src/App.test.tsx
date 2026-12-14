@@ -28,7 +28,7 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
 });
 
 const acceptConsentFor = (accountId: string) =>
-  window.sessionStorage.setItem(`policy-review-consent:${accountId}`, "privacy-v2");
+  window.sessionStorage.setItem(`policy-review-consent:${accountId}`, "privacy-v4");
 
 function authenticatedFetch(
   initialReview: Review,
@@ -68,6 +68,35 @@ afterEach(() => {
 });
 
 describe("App", () => {
+  it("旧声明不能沿用，重新同意前明确告知备份不保证七天删除", async () => {
+    window.sessionStorage.setItem("policy-review-consent:admin-1", "privacy-v3");
+    const {requests} = authenticatedFetch(makeReview());
+    render(<App />);
+    expect(await screen.findByRole("heading", {name: "使用前请确认"})).toBeInTheDocument();
+    expect(screen.getByText(/数据保留与保密责任/)).toBeInTheDocument();
+    expect(screen.getByText(/备份可能保留超过七天，暂不保证七天内删除/)).toBeInTheDocument();
+    expect(screen.queryByText(/加密备份按独立七天窗口到期/)).not.toBeInTheDocument();
+    expect(requests.some(({path}) => path.endsWith("/reviews"))).toBe(false);
+    screen.getAllByRole("checkbox").forEach(checkbox => fireEvent.click(checkbox));
+    fireEvent.click(screen.getByRole("button", {name: "我已阅读并同意以上三项声明"}));
+    await screen.findByRole("heading", {name: "测试客户"});
+    expect(window.sessionStorage.getItem("policy-review-consent:admin-1")).toBe("privacy-v4");
+    expect(screen.queryByText(/私有 7 天/)).not.toBeInTheDocument();
+  });
+
+  it("未知保单件数显示待核实，不显示零或暗示当前有效", async () => {
+    acceptConsentFor("admin-1");
+    const review = makeReview();
+    review.summary.policy_count = null;
+    authenticatedFetch(review);
+    render(<App />);
+
+    expect(await screen.findByText("本次列示保单")).toBeInTheDocument();
+    expect(screen.getByText("保单件数待核实")).toBeInTheDocument();
+    expect(screen.queryByText("有效保单")).not.toBeInTheDocument();
+    expect(screen.queryByText("0 张保单")).not.toBeInTheDocument();
+  });
+
   it("以服务端 authenticated 状态为准，未登录时不读取客户报告", async () => {
     const mock = vi.fn().mockResolvedValue(json({authDisabled: false, authenticated: false}));
     vi.stubGlobal("fetch", mock);
@@ -165,7 +194,7 @@ describe("App", () => {
 
     expect(await screen.findByText("关联并追加客户保单检视")).toBeInTheDocument();
     expect(screen.queryByText("AI 深度解读")).not.toBeInTheDocument();
-    expect(requests.some(({path}) => path.endsWith("/integrations/reviews/review-1/link"))).toBe(true);
+    await waitFor(() => expect(requests.some(({path}) => path.endsWith("/integrations/reviews/review-1/link"))).toBe(true));
 
     fireEvent.click(await screen.findByRole("button", {name: /查找 Hermes 客户/}));
     await waitFor(() => expect(

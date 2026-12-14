@@ -115,7 +115,7 @@ from .services import (
     serialize_review,
 )
 
-CONSENT_VERSION = "privacy-v2"
+CONSENT_VERSION = "privacy-v4"
 LOGIN_WINDOW_SECONDS = 10 * 60
 LOGIN_MAX_FAILURES = 5
 LOGIN_MAX_TRACKED_CLIENTS = 10_000
@@ -133,6 +133,7 @@ def _prune_login_failures(now: float) -> None:
             _login_failures[client_key] = recent
         else:
             _login_failures.pop(client_key, None)
+
 
 APP_VERSION = application_version()
 
@@ -283,9 +284,7 @@ def health_live() -> dict[str, str]:
 
 
 @app.get("/api/health/ready")
-def health_ready(
-    db: Session = Depends(get_db), config: Settings = Depends(get_settings)
-):
+def health_ready(db: Session = Depends(get_db), config: Settings = Depends(get_settings)):
     payload, ready = readiness_status(db, config)
     return JSONResponse(status_code=200 if ready else 503, content=payload)
 
@@ -300,9 +299,7 @@ def auth_status(
     principal = None
     if not authenticated:
         try:
-            principal = require_principal(
-                request, request.cookies.get(COOKIE_NAME), config, db
-            )
+            principal = require_principal(request, request.cookies.get(COOKIE_NAME), config, db)
             authenticated = True
         except HTTPException:
             authenticated = False
@@ -335,10 +332,7 @@ def auth_login(
     now = time.monotonic()
     with _login_failure_lock:
         _prune_login_failures(now)
-        if (
-            client_key not in _login_failures
-            and len(_login_failures) >= LOGIN_MAX_TRACKED_CLIENTS
-        ):
+        if client_key not in _login_failures and len(_login_failures) >= LOGIN_MAX_TRACKED_CLIENTS:
             raise HTTPException(
                 status_code=429,
                 detail="登录保护正在限流，请稍后重试",
@@ -392,9 +386,11 @@ def auth_register(
     if username.startswith(DELETED_USERNAME_PREFIX):
         raise HTTPException(status_code=400, detail="该账号名前缀由系统保留")
     recovery_key = secrets.token_urlsafe(32)
-    invitation = db.query(AccountInvitation).filter_by(
-        code_hash=_code_hash(payload.invitation_code)
-    ).one_or_none()
+    invitation = (
+        db.query(AccountInvitation)
+        .filter_by(code_hash=_code_hash(payload.invitation_code))
+        .one_or_none()
+    )
     now = datetime.now(UTC)
     if (
         not invitation
@@ -722,9 +718,11 @@ def auth_reset_password(
     config: Settings = Depends(get_settings),
 ):
     now = datetime.now(UTC)
-    invitation = db.query(AccountInvitation).filter_by(
-        code_hash=_code_hash(payload.reset_code), purpose="password_reset"
-    ).one_or_none()
+    invitation = (
+        db.query(AccountInvitation)
+        .filter_by(code_hash=_code_hash(payload.reset_code), purpose="password_reset")
+        .one_or_none()
+    )
     if (
         not invitation
         or not invitation.target_account_id
@@ -875,9 +873,7 @@ def activate_ai_license(
         claims = verify_license_key(payload.license_key, config.ai_license_secret)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    if claims.username and not hmac.compare_digest(
-        normalize_username(claims.username), actor
-    ):
+    if claims.username and not hmac.compare_digest(normalize_username(claims.username), actor):
         raise HTTPException(status_code=403, detail="该授权 Key 不属于当前登录账号")
     entitlements = sorted(set(claims.entitlements) & config.ai_entitlements)
     if not entitlements:
@@ -983,9 +979,7 @@ def unlock_review_job(
     response_model=ReviewJobResponse,
     dependencies=[Depends(require_auth)],
 )
-def get_review_job(
-    job_id: str, principal: AuthPrincipal, db: Session = Depends(get_db)
-):
+def get_review_job(job_id: str, principal: AuthPrincipal, db: Session = Depends(get_db)):
     job = db.query(ReviewJob).filter_by(id=job_id, account_id=principal.account_id).one_or_none()
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在")
@@ -1087,6 +1081,12 @@ def patch_review(
         review.customer.name = name
 
     summary = dict(values.get("summary", review.summary_json))
+    # The source candidate is immutable provenance, never editable audit evidence.
+    for key in ("source_snapshot", "source_documents", "evidence"):
+        if key in review.summary_json:
+            summary[key] = review.summary_json[key]
+        else:
+            summary.pop(key, None)
     schedules_changed = "schedules" in values
     if premium_decision is not None:
         reconciliation = dict(summary.get("premium_reconciliation") or {})
@@ -1099,7 +1099,52 @@ def patch_review(
         )
         summary["premium_reconciliation"] = reconciliation
     policies = values.get("policies", review.policies_json)
+    originals = {item["policy_number"]: item for item in review.policies_json}
+    for policy in policies:
+        original = originals.get(policy["policy_number"], {})
+        for key in ("source_file_id", "source_pages", "field_evidence"):
+            if key in original:
+                policy[key] = original[key]
+            else:
+                policy.pop(key, None)
     schedules = values.get("schedules", review.schedules_json)
+    original_schedules: dict[str, list[dict]] = {}
+    for row in review.schedules_json:
+        original_schedules.setdefault(row["month"], []).append(row)
+    for row in schedules if schedules_changed else []:
+        candidates = original_schedules.get(row["month"], [])
+        if len(candidates) > 1:
+            candidates = [
+                candidate
+                for candidate in candidates
+                if candidate.get("source_file_id") == row.get("source_file_id")
+                and candidate.get("source_pages") == row.get("source_pages")
+            ]
+            if len(candidates) != 1:
+                raise HTTPException(
+                    status_code=422, detail="同月份有多个来源，请保留原来源后逐项核对"
+                )
+        original_row = candidates[0] if len(candidates) == 1 else {}
+        for key in ("source_file_id", "source_pages", "continuation_merged"):
+            if key in original_row:
+                row[key] = original_row[key]
+            else:
+                row.pop(key, None)
+        original_lines = {
+            item["policy_number"]: item for item in original_row.get("line_items", [])
+        }
+        for line in row.get("line_items", []):
+            original_line = original_lines.get(line["policy_number"], {})
+            for key in ("source_file_id", "source_page", "source_row_hash"):
+                if key in original_line:
+                    line[key] = original_line[key]
+                else:
+                    line.pop(key, None)
+            if not original_line or any(
+                line.get(key) != original_line.get(key)
+                for key in ("amount", "product_name", "insurer")
+            ):
+                line["source"] = "manual"
     issues = values.get("issues", review.issues_json)
     try:
         (
@@ -1112,7 +1157,12 @@ def patch_review(
             policies,
             schedules,
             issues,
-            invalidate_premium_selection=schedules_changed and premium_decision is None,
+            invalidate_premium_selection=premium_decision is None
+            and (
+                schedules_changed
+                or summary.get("reported_next_year_premium")
+                != review.summary_json.get("reported_next_year_premium")
+            ),
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail="审核数据结构不正确") from exc
@@ -1266,9 +1316,7 @@ def _require_ai_grant(db: Session, actor: str, config: Settings) -> AIAccessGran
     response_model=AIAnalysisResponse | None,
     dependencies=[Depends(require_auth)],
 )
-def get_ai_analysis(
-    review_id: str, principal: AuthPrincipal, db: Session = Depends(get_db)
-):
+def get_ai_analysis(review_id: str, principal: AuthPrincipal, db: Session = Depends(get_db)):
     review = _owned_review(db, review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
@@ -1545,9 +1593,7 @@ def delete_customer(
     db: Session = Depends(get_db),
 ):
     customer = (
-        db.query(Customer)
-        .filter_by(id=customer_id, account_id=principal.account_id)
-        .one_or_none()
+        db.query(Customer).filter_by(id=customer_id, account_id=principal.account_id).one_or_none()
     )
     if not customer:
         raise HTTPException(status_code=404, detail="客户不存在")
@@ -1773,16 +1819,18 @@ def review_customer_link(
     review = _owned_review(db, review_id, principal)
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
-    link = db.query(IntegrationLink).filter_by(
-        customer_id=review.customer_id,
-        source_system=_integration_source(principal.account_id),
-    ).one_or_none()
+    link = (
+        db.query(IntegrationLink)
+        .filter_by(
+            customer_id=review.customer_id,
+            source_system=_integration_source(principal.account_id),
+        )
+        .one_or_none()
+    )
     attempt = db.query(SyncAttempt).filter_by(review_id=review.id).one_or_none()
     _refresh_external_sync_status(attempt, config, db, principal)
     return {
-        "enabled": connector_configured(
-            config, db.get(UserAccount, principal.account_id)
-        ),
+        "enabled": connector_configured(config, db.get(UserAccount, principal.account_id)),
         "linked": bool(link),
         "externalCustomerId": link.external_customer_id if link else None,
         "confirmedBy": link.confirmed_by if link else None,
@@ -1826,9 +1874,7 @@ def integration_customer_candidates_post(
     db: Session = Depends(get_db),
     config: Settings = Depends(get_settings),
 ):
-    query = CustomerQuery(
-        payload.name, payload.phone_suffix, payload.birth_date, payload.id_suffix
-    )
+    query = CustomerQuery(payload.name, payload.phone_suffix, payload.birth_date, payload.id_suffix)
     try:
         candidates = _connector(config, db, principal).search_candidates(query)
     except IntegrationUnavailable as exc:
@@ -1858,9 +1904,7 @@ def create_customer_link(
     if not customer:
         raise HTTPException(status_code=404, detail="本地客户不存在")
     try:
-        candidate = _connector(config, db, principal).get_customer(
-            payload.external_customer_id
-        )
+        candidate = _connector(config, db, principal).get_customer(payload.external_customer_id)
     except IntegrationUnavailable as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     source_system = _integration_source(principal.account_id)
@@ -1895,11 +1939,15 @@ def create_customer_link(
         db.delete(local_link)
         db.flush()
         local_link = None
-    link = existing or local_link or IntegrationLink(
-        customer_id=customer.id,
-        source_system=source_system,
-        external_customer_id=candidate.external_customer_id,
-        confirmed_by=actor,
+    link = (
+        existing
+        or local_link
+        or IntegrationLink(
+            customer_id=customer.id,
+            source_system=source_system,
+            external_customer_id=candidate.external_customer_id,
+            confirmed_by=actor,
+        )
     )
     customer.external_customer_id = candidate.external_customer_id
     customer.source_system = source_system
@@ -1928,16 +1976,18 @@ def delete_customer_link(
     db: Session = Depends(get_db),
 ):
     customer = (
-        db.query(Customer)
-        .filter_by(id=customer_id, account_id=principal.account_id)
-        .one_or_none()
+        db.query(Customer).filter_by(id=customer_id, account_id=principal.account_id).one_or_none()
     )
     if not customer:
         raise HTTPException(status_code=404, detail="本地客户不存在")
-    link = db.query(IntegrationLink).filter_by(
-        customer_id=customer_id,
-        source_system=_integration_source(principal.account_id),
-    ).one_or_none()
+    link = (
+        db.query(IntegrationLink)
+        .filter_by(
+            customer_id=customer_id,
+            source_system=_integration_source(principal.account_id),
+        )
+        .one_or_none()
+    )
     if not link:
         return {"ok": True}
     active_sync = (
@@ -2002,10 +2052,14 @@ def sync_review(
         raise HTTPException(status_code=404, detail="检视不存在")
     if review.status != "confirmed" or not review.snapshot_id:
         raise HTTPException(status_code=409, detail="只有已人工确认的审核快照才能同步")
-    link = db.query(IntegrationLink).filter_by(
-        customer_id=review.customer_id,
-        source_system=_integration_source(principal.account_id),
-    ).one_or_none()
+    link = (
+        db.query(IntegrationLink)
+        .filter_by(
+            customer_id=review.customer_id,
+            source_system=_integration_source(principal.account_id),
+        )
+        .one_or_none()
+    )
     if not link:
         raise HTTPException(status_code=409, detail="请先由营销员确认 Hermes 客户关联")
     attempt = (
@@ -2040,9 +2094,7 @@ def sync_review(
         # A second click can race between the initial SELECT and INSERT. The
         # snapshot ID is the idempotency key, so return the winner's attempt.
         db.rollback()
-        winner = (
-            db.query(SyncAttempt).filter_by(idempotency_key=review.snapshot_id).one_or_none()
-        )
+        winner = db.query(SyncAttempt).filter_by(idempotency_key=review.snapshot_id).one_or_none()
         if winner is None:
             raise
         return _sync_response(winner)

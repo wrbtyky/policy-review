@@ -19,6 +19,9 @@ SUMMARY_KEYS = (
     "next_year_premium",
     "future_ten_year_premium",
     "future_total_premium",
+    "premium_reconciliation",
+    "family_roster_confirmed",
+    "household_members",
 )
 
 POLICY_KEYS = (
@@ -40,6 +43,8 @@ POLICY_KEYS = (
     "beneficiary_type",
     "riders",
     "source_pages",
+    "source_file_id",
+    "field_evidence",
     "confidence",
     "review_state",
 )
@@ -66,6 +71,8 @@ def crm_review_payload(review: Review, reviewed_by: str) -> dict[str, Any]:
         "reviewedBy": reviewed_by,
         "source": "policy-review",
         "parserVersion": review.parser_version,
+        "insightRuleVersion": view["insights"]["version"],
+        "assessment": view["insights"]["assessment"],
         "customerName": review.customer.name,
         "summary": {key: summary.get(key) for key in SUMMARY_KEYS},
         "coverageSummary": summary.get("coverage") or {},

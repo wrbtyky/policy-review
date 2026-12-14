@@ -17,13 +17,14 @@ TARGET=$(mktemp -d /var/lib/policy-review-backup/restore-check.XXXXXX)
 trap 'rm -rf -- "$TARGET"' EXIT
 
 restic --repo "$R2_RESTIC_REPOSITORY" check
-restic --repo "$R2_RESTIC_REPOSITORY" restore latest --target "$TARGET"
+restic --repo "$R2_RESTIC_REPOSITORY" restore latest --tag policy-review \
+  --host "$(hostname -s)" --target "$TARGET"
 SUMS=$(find "$TARGET" -type f -name SHA256SUMS -print -quit)
 [[ -n $SUMS ]]
 (cd "$(dirname "$SUMS")" && sha256sum -c SHA256SUMS >/dev/null)
 DUMP=$(find "$TARGET" -type f -name postgres.dump -print -quit)
 [[ -n $DUMP ]]
-docker run --rm -i postgres:17-alpine pg_restore --list <"$DUMP" >/dev/null
+/usr/local/lib/policy-review/verify_dump.sh "$DUMP"
 LEDGER=$(find "$TARGET" -type f -name deletion-tombstones.json -print -quit)
 [[ -n $LEDGER ]]
 python3 -c 'import json,sys; data=json.load(open(sys.argv[1], encoding="utf-8")); assert data.get("schemaVersion") == 1; assert isinstance(data.get("tombstones"), list)' "$LEDGER"

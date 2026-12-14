@@ -37,13 +37,18 @@ def test_predeploy_backups_keep_only_latest_rollback_snapshot() -> None:
     backup = (ROOT / "ops/backup/policy-review-backup").read_text(encoding="utf-8")
     deploy = (ROOT / "ops/deploy/policy-review-deploy").read_text(encoding="utf-8")
 
-    assert "forget --tag pre-deploy --keep-last 1 --prune" in backup
+    assert 'forget "$id"' in backup
+    assert '--host "$HOST"' in backup
+    assert 'python3 "$POLICY_HELPER"' in backup
+    assert backup.index('verify_repository "$R2_RESTIC_REPOSITORY"') < backup.index(
+        'cleanup_predeploy_repo "$LOCAL_RESTIC_REPOSITORY"'
+    )
     assert "--cleanup-pre-deploy" in backup
-    assert 'if [[ $REASON != pre-deploy ]]' in backup
+    assert "if [[ $REASON != pre-deploy ]]" in backup
     assert '"$BACKUP_COMMAND" --cleanup-pre-deploy' in deploy
     assert "cleanup_old_manual_backups" in deploy
-    assert 'resolved_root == /var/backups/policy-review-manual ]] || return 64' in deploy
-    assert r'\( -type d -o -type f \) -name' in deploy
+    assert "resolved_root == /var/backups/policy-review-manual ]] || return 64" in deploy
+    assert r"\( -type d -o -type f \) -name" in deploy
     assert 'old_backup == "$resolved_root"/before-v* ]] || return 64' in deploy
     assert 'for old_backup in "${backups[@]:1}"' in deploy
-    assert deploy.index('wait_ready; then') < deploy.index('"$BACKUP_COMMAND" --cleanup-pre-deploy')
+    assert deploy.index("wait_ready; then") < deploy.index('"$BACKUP_COMMAND" --cleanup-pre-deploy')

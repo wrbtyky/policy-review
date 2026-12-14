@@ -17,15 +17,61 @@ source "$CONFIG"
 [[ -r $RESTIC_PASSWORD_FILE ]]
 export RESTIC_PASSWORD_FILE AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
 export AWS_DEFAULT_REGION="${AWS_DEFAULT_REGION:-auto}"
+HOST=$(hostname -s)
+POLICY_HELPER=/usr/local/lib/policy-review/snapshot_policy.py
+[[ -r $POLICY_HELPER ]] || { echo "请重新安装备份程序：缺少保留策略校验器" >&2; exit 78; }
+exec 9>/var/lib/policy-review-backup/backup.lock
+flock -n 9 || { echo "已有备份或清理任务在运行" >&2; exit 75; }
+
+verify_repository() {
+  local repository=$1 mode=${2:-latest} target sums dump snapshot_id
+  snapshot_id=$(restic --repo "$repository" snapshots --json --tag policy-review --host "$HOST" \
+    | python3 "$POLICY_HELPER" --host "$HOST" --mode "$mode") || return 1
+  target=$(mktemp -d /var/lib/policy-review-backup/verify.XXXXXX)
+  restic --repo "$repository" check >/dev/null || { rm -rf -- "$target"; return 1; }
+  restic --repo "$repository" restore "$snapshot_id" \
+    --target "$target" >/dev/null || { rm -rf -- "$target"; return 1; }
+  sums=$(find "$target" -type f -name SHA256SUMS -print -quit)
+  dump=$(find "$target" -type f -name postgres.dump -print -quit)
+  if [[ -z $sums || -z $dump ]] || ! (cd "$(dirname "$sums")" && sha256sum -c SHA256SUMS >/dev/null); then
+    rm -rf -- "$target"; return 1
+  fi
+  if ! /usr/local/lib/policy-review/verify_dump.sh "$dump"; then
+    rm -rf -- "$target"; return 1
+  fi
+  rm -rf -- "$target"
+  printf '%s\n' "$snapshot_id"
+}
+
+apply_policy() {
+  local repository=$1 mode=$2 verified_id=$3 ids id
+  ids=$(restic --repo "$repository" snapshots --json --tag policy-review --host "$HOST" \
+    | python3 "$POLICY_HELPER" --host "$HOST" --mode "$mode" \
+      --verified-id "$verified_id") || return 1
+  [[ -n $ids ]] || return 0
+  while IFS= read -r id; do
+    if [[ ${POLICY_REVIEW_BACKUP_DRY_RUN:-0} == 1 ]]; then
+      printf '将清理快照：%.12s\n' "$id"
+    else
+      restic --repo "$repository" forget "$id" >/dev/null || return 1
+    fi
+  done <<<"$ids"
+  if [[ ${POLICY_REVIEW_BACKUP_DRY_RUN:-0} != 1 ]]; then
+    restic --repo "$repository" prune >/dev/null
+    restic --repo "$repository" check >/dev/null
+  fi
+}
 
 cleanup_predeploy_repo() {
-  local repository=$1
-  restic --repo "$repository" forget --tag pre-deploy --keep-last 1 --prune
+  local repository=$1 verified_id=$2
+  apply_policy "$repository" predeploy "$verified_id"
 }
 
 if [[ ${1:-} == --cleanup-pre-deploy ]]; then
-  cleanup_predeploy_repo "$LOCAL_RESTIC_REPOSITORY"
-  cleanup_predeploy_repo "$R2_RESTIC_REPOSITORY"
+  LOCAL_VERIFIED=$(verify_repository "$LOCAL_RESTIC_REPOSITORY" latest-predeploy)
+  R2_VERIFIED=$(verify_repository "$R2_RESTIC_REPOSITORY" latest-predeploy)
+  cleanup_predeploy_repo "$LOCAL_RESTIC_REPOSITORY" "$LOCAL_VERIFIED"
+  cleanup_predeploy_repo "$R2_RESTIC_REPOSITORY" "$R2_VERIFIED"
   echo "发布前加密快照清理完成：只保留最新一份"
   exit 0
 fi
@@ -40,6 +86,8 @@ trap 'rm -rf -- "$STAGE"' EXIT
 cd "$POLICY_REVIEW_DIR"
 docker compose --env-file .env.production exec -T postgres \
   pg_dump -U policy_review -d policy_review --format=custom >"$STAGE/postgres.dump"
+docker compose --env-file .env.production exec -T postgres \
+  pg_restore --list <"$STAGE/postgres.dump" >/dev/null
 HAS_TOMBSTONES=$(docker compose --env-file .env.production exec -T postgres \
   psql -U policy_review -d policy_review -Atqc \
   "SELECT CASE WHEN to_regclass('public.deletion_tombstones') IS NULL THEN 'no' ELSE 'yes' END")
@@ -71,14 +119,15 @@ backup_repo() {
     restic --repo "$repository" init
   fi
   restic --repo "$repository" backup "$STAGE" \
-    --tag policy-review --tag "$REASON" --host "$(hostname -s)"
-  if [[ $REASON != pre-deploy ]]; then
-    # Pre-deploy snapshots are pruned only after the new release passes its
-    # health check. A failed release must retain every available rollback point.
-    restic --repo "$repository" forget --keep-within 7d --prune
-  fi
+    --tag policy-review --tag "$REASON" --host "$HOST"
 }
 
 backup_repo "$LOCAL_RESTIC_REPOSITORY"
 backup_repo "$R2_RESTIC_REPOSITORY"
-echo "加密备份完成：$(date -u +%FT%TZ)（本机 + R2，最长保留7天）"
+LOCAL_VERIFIED=$(verify_repository "$LOCAL_RESTIC_REPOSITORY")
+R2_VERIFIED=$(verify_repository "$R2_RESTIC_REPOSITORY")
+if [[ $REASON != pre-deploy ]]; then
+  apply_policy "$LOCAL_RESTIC_REPOSITORY" expired "$LOCAL_VERIFIED"
+  apply_policy "$R2_RESTIC_REPOSITORY" expired "$R2_VERIFIED"
+fi
+echo "加密备份及恢复读取验证完成：$(date -u +%FT%TZ)（本机 + R2；七天到期策略）"

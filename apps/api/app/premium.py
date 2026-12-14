@@ -1,17 +1,16 @@
 from __future__ import annotations
 
+import re
 from calendar import monthrange
 from datetime import datetime
 from typing import Any
 
+from .money import difference, format_money, money, sum_money
+
 PREMIUM_TOLERANCE = 0.01
 
 
-def _money(value: Any) -> float:
-    try:
-        return round(float(value or 0), 2)
-    except (TypeError, ValueError):
-        return 0.0
+RECONCILIATION_VERSION = "premium-v2"
 
 
 def normalize_month(value: str) -> str:
@@ -45,25 +44,29 @@ def expected_months(first_month: str | None, count: int = 12) -> list[str]:
 def normalize_schedule(item: dict[str, Any]) -> dict[str, Any]:
     result = dict(item)
     result["month"] = normalize_month(str(result.get("month") or ""))
-    result["amount"] = _money(result.get("amount"))
+    result["amount"] = money(result.get("amount"))
     line_items = []
     for raw in result.get("line_items") or []:
         entry = dict(raw)
         entry["policy_number"] = str(entry.get("policy_number") or "").strip()
-        entry["amount"] = _money(entry.get("amount"))
+        entry["amount"] = money(entry.get("amount"))
         entry["source"] = "manual" if entry.get("source") == "manual" else "parser"
         page = entry.get("source_page")
         entry["source_page"] = int(page) if page not in (None, "") else None
         line_items.append(entry)
     result["line_items"] = line_items
-    result["line_items_complete"] = bool(result.get("line_items_complete"))
+    result["line_items_complete"] = (
+        bool(result.get("line_items_complete"))
+        and all(entry["amount"] is not None and entry["policy_number"] for entry in line_items)
+        and (bool(line_items) or result["amount"] == 0)
+    )
     calculated = (
-        round(sum(entry["amount"] for entry in line_items), 2)
+        sum_money([entry["amount"] for entry in line_items], require_complete=False)
         if result["line_items_complete"]
-        else result["amount"]
+        else None
     )
     result["calculated_amount"] = calculated
-    result["difference"] = round(result["amount"] - calculated, 2)
+    result["difference"] = difference(result["amount"], calculated)
     policy_numbers = [
         str(value).strip() for value in result.get("policy_numbers") or [] if str(value).strip()
     ]
@@ -74,9 +77,7 @@ def normalize_schedule(item: dict[str, Any]) -> dict[str, Any]:
         int(entry["source_page"]) for entry in line_items if entry.get("source_page")
     )
     result["source_pages"] = sorted(set(source_pages))
-    result["review_state"] = (
-        "edited" if result.get("review_state") == "edited" else "auto"
-    )
+    result["review_state"] = "edited" if result.get("review_state") == "edited" else "auto"
     return result
 
 
@@ -86,24 +87,42 @@ def build_reconciliation(
     previous: dict[str, Any] | None = None,
     *,
     invalidate_selection: bool = False,
+    period_start: str | None = None,
 ) -> dict[str, Any]:
     normalized = [normalize_schedule(item) for item in schedules]
-    reported = _money(reported_total)
-    schedule_total = round(sum(item["amount"] for item in normalized), 2)
-    ordered_months = [item["month"] for item in normalized if item["month"]]
-    expected = expected_months(ordered_months[0] if ordered_months else None)
+    reported = money(reported_total)
+    schedule_total = sum_money([item["amount"] for item in normalized])
+    ordered_months = sorted(
+        [item["month"] for item in normalized if item["month"]],
+        key=lambda month: tuple(int(part) for part in re.findall(r"\d+", month)),
+    )
+    first_month = period_start or (ordered_months[0] if ordered_months else None)
+    # A rolling year can touch thirteen calendar months. The table's continuation
+    # is evidence, not an extra month to discard in order to fit a twelve-row UI.
+    thirteen = expected_months(first_month, 13)
+    month_count = 13 if thirteen and thirteen[-1] in ordered_months else 12
+    expected = expected_months(first_month, month_count)
     missing = [month for month in expected if month not in set(ordered_months)]
+    duplicate_months = sorted(
+        {month for month in ordered_months if ordered_months.count(month) > 1}
+    )
+    unverified_months = [item["month"] for item in normalized if not item["line_items_complete"]]
     month_differences = [
         item["month"]
         for item in normalized
-        if item["line_items_complete"] and abs(item["difference"]) > PREMIUM_TOLERANCE
+        if item["difference"] is not None and abs(item["difference"]) >= PREMIUM_TOLERANCE
     ]
-    if missing:
+    delta = difference(reported, schedule_total)
+    if reported is None or schedule_total is None or not normalized:
+        status = "unavailable"
+    elif missing or duplicate_months or not expected or len(normalized) != month_count:
         status = "incomplete"
     elif month_differences:
         status = "month_mismatch"
-    elif abs(reported - schedule_total) > PREMIUM_TOLERANCE:
+    elif delta is not None and abs(delta) >= PREMIUM_TOLERANCE:
         status = "source_inconsistent"
+    elif unverified_months:
+        status = "totals_only"
     else:
         status = "matched"
 
@@ -111,18 +130,27 @@ def build_reconciliation(
     selected_basis = None if invalidate_selection else prior.get("selected_basis")
     if selected_basis not in {"reported", "schedule"}:
         selected_basis = None
+    if status == "unavailable":
+        selected_basis = None
     if status == "matched":
         selected_basis = "reported"
     selected_premium = reported if selected_basis == "reported" else schedule_total
     if selected_basis is None:
         selected_premium = reported
     return {
+        "rule_version": RECONCILIATION_VERSION,
         "reported_total": reported,
         "schedule_total": schedule_total,
-        "difference": round(reported - schedule_total, 2),
+        "difference": delta,
         "status": status,
         "expected_months": expected,
+        "period_basis": "source_calendar_span",
+        "period_boundary_status": "requires_source_review",
         "missing_months": missing,
+        "duplicate_months": duplicate_months,
+        "unverified_months": unverified_months,
+        "verification_complete": status == "matched",
+        "cause": "not_determined" if status != "matched" else "verified_arithmetic",
         "month_differences": month_differences,
         "selected_basis": selected_basis,
         "selected_premium": selected_premium,
@@ -140,14 +168,23 @@ def premium_issue(reconciliation: dict[str, Any]) -> dict[str, Any] | None:
     status = reconciliation.get("status")
     if status == "matched":
         return None
-    reported = _money(reconciliation.get("reported_total"))
-    calculated = _money(reconciliation.get("schedule_total"))
-    difference = _money(reconciliation.get("difference"))
-    if status == "incomplete":
+    reported = format_money(reconciliation.get("reported_total"))
+    calculated = format_money(reconciliation.get("schedule_total"))
+    delta = reconciliation.get("difference")
+    delta_text = f"{delta:,.2f} 元" if delta is not None else "待核实"
+    if status in {"unavailable", "totals_only"}:
+        message = (
+            "缴费资料未取得完整金额，不能判定一致；请核对原文并补齐金额。"
+            if status == "unavailable"
+            else "概览与月度总额相等，但逐保单明细尚未核验；金额相等不代表逐行核对完成。"
+        )
+        code = "PREMIUM_DATA_UNAVAILABLE" if status == "unavailable" else "PREMIUM_LINES_UNVERIFIED"
+        severity = "important"
+    elif status == "incomplete":
         missing = "、".join(reconciliation.get("missing_months") or []) or "未知月份"
         message = (
-            f"逐月缴费表缺少 {missing}；当前合计 {calculated:,.2f} 元，"
-            f"原报告概览 {reported:,.2f} 元，差额 {difference:,.2f} 元。"
+            f"逐月缴费表缺少 {missing} 或存在重复/期间不完整；当前合计 {calculated}，"
+            f"原报告概览 {reported}，差额 {delta_text}。"
         )
         code = "PREMIUM_SCHEDULE_INCOMPLETE"
         severity = "important"
@@ -158,8 +195,9 @@ def premium_issue(reconciliation: dict[str, Any]) -> dict[str, Any] | None:
         severity = "important"
     else:
         message = (
-            f"原报告概览 {reported:,.2f} 元，逐月明细合计 {calculated:,.2f} 元，"
-            f"相差 {difference:,.2f} 元；原始报告自身存在不一致，请选择正式采用口径。"
+            f"原报告概览 {reported}，逐月明细合计 {calculated}，"
+            f"相差 {delta_text}；原因待核实，请排查漏页、错行、期间和原报告差异。"
+            "人工选择采用口径不等于差异原因已查明。"
         )
         code = "PREMIUM_SCHEDULE_MISMATCH"
         severity = "attention"
@@ -180,6 +218,8 @@ def sync_premium_issues(
         "PREMIUM_SCHEDULE_MISMATCH",
         "PREMIUM_SCHEDULE_INCOMPLETE",
         "PREMIUM_MONTH_MISMATCH",
+        "PREMIUM_DATA_UNAVAILABLE",
+        "PREMIUM_LINES_UNVERIFIED",
     }
     retained = [dict(item) for item in issues if item.get("code") not in premium_codes]
     issue = premium_issue(reconciliation)

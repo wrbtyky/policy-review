@@ -7,6 +7,9 @@ SCRIPT_DIR=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 command -v restic >/dev/null || { echo "请先安装 restic：sudo apt install restic" >&2; exit 69; }
 install -d -m 0700 /etc/policy-review /var/lib/policy-review-backup /var/backups/policy-review
 install -m 0755 "$SCRIPT_DIR/policy-review-backup" /usr/local/sbin/policy-review-backup
+install -d -m 0755 /usr/local/lib/policy-review
+install -m 0644 "$SCRIPT_DIR/snapshot_policy.py" /usr/local/lib/policy-review/snapshot_policy.py
+install -m 0755 "$SCRIPT_DIR/verify_dump.sh" /usr/local/lib/policy-review/verify_dump.sh
 install -m 0755 "$SCRIPT_DIR/policy-review-restore-check" /usr/local/sbin/policy-review-restore-check
 if [[ ! -f /etc/policy-review/backup.env ]]; then
   install -m 0600 "$SCRIPT_DIR/backup.env.example" /etc/policy-review/backup.env

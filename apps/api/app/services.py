@@ -446,6 +446,7 @@ def serialize_review(review: Review) -> dict:
             "summary": review.summary_json,
             "policies": review.policies_json,
             "schedules": review.schedules_json,
+            "issues": review.issues_json,
         }
     )
     return {

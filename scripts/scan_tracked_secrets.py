@@ -71,6 +71,9 @@ def main() -> int:
     findings: list[tuple[str, int, str]] = []
     for path in tracked_files():
         relative = path.relative_to(ROOT).as_posix()
+        if path.suffix.lower() in {".pdf", ".xlsx", ".xls", ".db", ".sqlite", ".dump"}:
+            findings.append((relative, 1, "private-source-or-data-artifact"))
+            continue
         try:
             if path.stat().st_size > 5_000_000:
                 continue

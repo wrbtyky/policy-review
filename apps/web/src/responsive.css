@@ -1172,3 +1172,31 @@ body {
   .month-total-editor,.basis-options,.premium-line-item { grid-template-columns: 1fr; }
   .premium-line-item > span { padding-bottom: 0; }
 }
+
+.source-dialog { width: min(960px, calc(100vw - 24px)); max-height: 92dvh; padding: 20px; border: 1px solid #cdd8dd; border-radius: 12px; color: #1f3444; background: #fff; }
+.source-dialog::backdrop { background: #122b3bb8; }
+.source-dialog header { display: flex; justify-content: space-between; gap: 12px; align-items: flex-start; }
+.source-dialog h3 { margin: 0; font-size: 20px; }
+.source-dialog p { overflow-wrap: anywhere; line-height: 1.65; }
+.source-dialog label { display: grid; gap: 8px; margin-block: 12px; }
+.source-dialog input,.source-dialog select,.family-context-editor textarea,.policy-editor-grid input { font-size: 16px; max-width: 100%; min-width: 0; }
+.source-dialog button,.source-open-button,.field-source-button,.policy-source-note button { min-height: 44px; }
+.source-dialog nav { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; margin-block: 12px; }
+.source-dialog button:focus-visible,.source-dialog input:focus-visible,.source-dialog select:focus-visible { outline: 3px solid #26758c; outline-offset: 2px; }
+.source-privacy,.assessment-boundary { padding: 12px 16px; border: 1px solid #cddde5; background: #edf4f7; font-size: 14px; line-height: 1.7; }
+.source-canvas { overflow: auto; max-height: 60dvh; width: 100%; background: #f1f4f5; }
+.source-canvas canvas { display: block; margin: auto; }
+.family-context-editor { margin-block: 16px; }
+.family-context-editor textarea { width: 100%; }
+.inline-checkbox { display: flex; gap: 10px; align-items: flex-start; line-height: 1.6; margin-block: 12px; }
+.inline-checkbox input { width: 20px; height: 20px; flex: 0 0 20px; }
+.field-source-button { padding: 4px 12px; margin-inline-start: 12px; font-size: 13px; }
+.policy-field { display: grid; gap: 8px; min-width: 0; }
+.policy-field-heading { display: flex; align-items: center; justify-content: space-between; }
+.policy-field-heading label { margin: 0; }
+.policy-source-note button { margin-inline-start: 12px; }
+@media (max-width: 600px) {
+  .source-dialog { padding: 12px; }
+  .source-dialog nav button { flex: 1 0 auto; }
+  .source-dialog nav span { min-width: 70px; text-align: center; }
+}

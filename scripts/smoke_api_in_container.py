@@ -19,7 +19,7 @@ BASE_URL = "http://127.0.0.1:8000"
 def _upload(client: httpx.Client) -> dict:
     response = client.post(
         f"{BASE_URL}/api/v1/review-jobs",
-        headers={"X-Policy-Review-Consent": "privacy-v2"},
+        headers={"X-Policy-Review-Consent": "privacy-v4"},
         files={"files": ("synthetic-invalid.pdf", b"%PDF-1.7\ninvalid", "application/pdf")},
     )
     response.raise_for_status()

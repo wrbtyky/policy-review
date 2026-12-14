@@ -38,7 +38,7 @@ services:
 
   migrate:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.4}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.6}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -58,7 +58,7 @@ services:
 
   api:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.4}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.6}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -131,7 +131,7 @@ services:
 
   worker:
     <<: *api-security
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.4}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.6}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -176,7 +176,7 @@ services:
     cpus: "1.0"
 
   hermes-crm-bridge:
-    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.4}"
+    image: "${POLICY_REVIEW_API_IMAGE:-policy-review-api:0.6.6}"
     build:
       context: .
       dockerfile: Dockerfile.api
@@ -222,13 +222,13 @@ services:
     logging: *default-logging
 
   web:
-    image: "${POLICY_REVIEW_WEB_IMAGE:-policy-review-web:0.6.4}"
+    image: "${POLICY_REVIEW_WEB_IMAGE:-policy-review-web:0.6.6}"
     build:
       context: ./apps/web
       args:
         VITE_BASE_URL: "${VITE_BASE_URL:-/}"
         VITE_API_BASE: "${VITE_API_BASE:-/api/v1}"
-        VITE_APP_VERSION: "${APP_VERSION:-0.6.4}"
+        VITE_APP_VERSION: "${APP_VERSION:-0.6.6}"
         VITE_RELEASED_AT: "${APP_RELEASED_AT:-}"
     restart: unless-stopped
     user: "101:101"

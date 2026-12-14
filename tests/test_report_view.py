@@ -62,7 +62,7 @@ def test_report_view_builds_member_matrix_categories_and_schedule() -> None:
         {"key": "waiver", "label": "保费豁免", "value": "是"},
     ]
     assert view["scheduleRows"][0]["policyCount"] == 2
-    assert view["insights"]["version"] == "deterministic-v1"
+    assert view["insights"]["version"] == "deterministic-v2"
     assert len(view["educationCards"]) == 6
     assert len(view["allocationCards"]) == 6
     assert view["allocationCards"][0]["account"] == "家庭责任账户"

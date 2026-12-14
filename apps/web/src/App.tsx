@@ -1,15 +1,18 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { FormEvent, lazy, Suspense, useEffect, useRef, useState } from "react";
 import type { CSSProperties } from "react";
 import {api, ApiError, apiResponse, setUnauthorizedHandler} from "./api";
 import PolicyEditor from "./components/PolicyEditor";
 import PremiumReconciliationEditor from "./components/PremiumReconciliationEditor";
+import {money} from "./currency";
 import {pollDeletionJob, pollReviewJob} from "./polling";
 import type {
   AccountInvitation, AdminAccount, AgentProfile, AIAnalysis, AIClaim, AIStatus,
   AppMeta, AuthAccount, AuthStatus, CandidateMatch, DeletionJob, HermesLinkStatus,
   PolicyRecord, Review, ReviewView,
-  ScheduleRecord,
+  ReviewSummary, ScheduleRecord, SourceTarget,
 } from "./types";
+
+const SourcePDF = lazy(() => import("./components/SourcePDF"));
 
 type ExportFormat = "pdf" | "png" | "html";
 
@@ -31,15 +34,15 @@ function VersionStamp({meta}: {meta: AppMeta | null}) {
   return <span className="version-stamp">v{version} · 发布于 {dateLabel(meta?.releasedAt || BUILD_RELEASED_AT)}</span>;
 }
 
-const CONSENT_VERSION = "privacy-v2";
+const CONSENT_VERSION = "privacy-v4";
 const consentStorageKey = (accountId: string) => `policy-review-consent:${accountId}`;
 const hasAccountConsent = (accountId: string) =>
   window.sessionStorage.getItem(consentStorageKey(accountId)) === CONSENT_VERSION;
 const CONSENT_ITEMS = [
   {
     key: "privacy",
-    title: "数据安全与七天自动删除",
-    text: "原始 PDF、解密副本、PDF 密码和页面预览仅用于本次处理，完成、失败或超时后自动删除。系统管理的检视资料最长保留 7 天，到期自动级联删除。只有当前账号已由管理员明确绑定其独立 Hermes，且操作人确认客户对应关系并点击写入时，已审核资料才会复制到该账号自己的 Hermes 客户文件夹及 Nowledge Mem；未绑定账号没有入口，也不会借用其他账号的连接。系统不会向未经授权的第三方提供资料，操作人应对下载、转发和备份的保密性负责。",
+    title: "数据保留与保密责任",
+    text: "原 PDF 在服务器临时内存盘处理，完成、失败或超时后清理；密码不落库。本机原文对照仅在浏览器内读取，关闭页面后需重新选择文件。本地结构化检视记录默认按七天期限清理，但不代表所有副本七天后消失。加密备份单独管理；当前备份自动清理停用，备份可能保留超过七天，暂不保证七天内删除。删除在线资料不会立即擦除历史备份。你主动下载、转发的副本不受服务器控制。Hermes/Nowledge 属于你确认写入的外部归档，不因本地七天到期自动撤回；主动删除会申请撤回并显示处理状态。各账号独立隔离；未绑定账号不能使用其他账号的 Hermes。服务器运维者在授权运维中具有潜在技术访问能力，不能保证任何人绝对无法读取或绝不泄露。平台不得将资料用于联系客户、营销或训练；操作人须获得客户授权并妥善保管副本。",
   },
   {
     key: "reference",
@@ -52,10 +55,6 @@ const CONSENT_ITEMS = [
     text: "本系统并非任何保险公司的官方系统，不代表保险公司意见或承诺，仅用于保单资料整理、参考和研究。保险责任、金额、状态及最终解释均以保险合同和保险公司核定为准。",
   },
 ] as const;
-
-const money = (value: number) => new Intl.NumberFormat("zh-CN", {
-  style: "currency", currency: "CNY", maximumFractionDigits: 0,
-}).format(value || 0);
 
 const STATUS_LABELS: Record<string, string> = {
   pending: "待处理", syncing: "同步中", synced: "已同步", needs_attention: "需处理",
@@ -79,6 +78,8 @@ export default function App() {
   });
   const [reviews, setReviews] = useState<Review[]>([]);
   const [active, setActive] = useState<Review | null>(null);
+  const [localSources, setLocalSources] = useState<{reviewId: string; files: Record<string, File>} | null>(null);
+  const [sourceTarget, setSourceTarget] = useState<SourceTarget | null>(null);
   const [files, setFiles] = useState<File[]>([]);
   const [passwords, setPasswords] = useState<Record<number, string>>({});
   const [customerName, setCustomerName] = useState("");
@@ -138,6 +139,7 @@ export default function App() {
     setRecoveryKey(""); setResetRecoveryKey(""); setResetPassword("");
     setAuthenticated(false); setReviews([]); setActive(null); setBusy(false); setExporting(null);
     setAccount(null); setAdminAccounts([]); setAdminInvitations([]); setShareLink("");
+    setLocalSources(null); setSourceTarget(null);
     setConsentAccepted(false); setConsents({});
     setMessage("基础检视无需 AI，也能完整解析与导出");
   }
@@ -192,6 +194,7 @@ export default function App() {
     window.location.reload();
   }
   useEffect(() => { setCustomerName(active?.customer_name || ""); }, [active?.id]);
+  useEffect(() => { setSourceTarget(null); }, [active?.id]);
   useEffect(() => {
     setAiAnalysis(null); setHermesCandidates([]); setHermesStatus(null); setHermesLoadError(null);
     if (!active?.id) { setHermesLoading(false); return; }
@@ -403,6 +406,7 @@ export default function App() {
         setMessage(`${next.message} · ${next.progress}%`);
       });
       if (state.status === "completed" && state.review_id) {
+        setLocalSources({reviewId: state.review_id, files: Object.fromEntries(job.files.map((file, index) => [file.id, files[index]]))});
         await refresh(state.review_id);
         setFiles([]);
         if (uploadInputRef.current) uploadInputRef.current.value = "";
@@ -421,7 +425,7 @@ export default function App() {
     }
   }
 
-  async function savePolicies(policies: PolicyRecord[]) {
+  async function savePolicies(policies: PolicyRecord[], context?: Partial<ReviewSummary>) {
     if (!active) return;
     setPolicySaving(true);
     try {
@@ -431,6 +435,7 @@ export default function App() {
           schema_version: active.schema_version ?? active.schemaVersion ?? 1,
           revision: active.revision,
           policies,
+          ...(context ? {summary: {...active.summary, ...context}} : {}),
         }),
       });
       setActive(updated); await refresh(updated.id);
@@ -444,7 +449,7 @@ export default function App() {
 
   async function savePremiumReconciliation(
     schedules: ScheduleRecord[], selectedBasis: "reported" | "schedule", note: string,
-    reportedTotal: number,
+    reportedTotal: number | null,
   ) {
     if (!active) return;
     setPremiumSaving(true);
@@ -774,7 +779,7 @@ export default function App() {
   return <main>
     <header className="topbar">
       <div><span className="eyebrow">POLICY REVIEW</span><h1>衡见</h1></div>
-      <div className="top-actions"><VersionStamp meta={appMeta} /><span className="privacy">{account?.displayName || account?.username} · 私有 7 天</span><button onClick={() => setShowAgent(!showAgent)}>顾问信息</button>{!authDisabled && <button onClick={() => { const next = !showAccountSettings; setShowAccountSettings(next); if (next && isAdmin) void loadAdminSettings(); }}>账号设置</button>}{!authDisabled && <button className="subtle" onClick={signOut}>退出</button>}</div>
+      <div className="top-actions"><VersionStamp meta={appMeta} /><span className="privacy">{account?.displayName || account?.username} · 账号独立隔离</span><button onClick={() => setShowAgent(!showAgent)}>顾问信息</button>{!authDisabled && <button onClick={() => { const next = !showAccountSettings; setShowAccountSettings(next); if (next && isAdmin) void loadAdminSettings(); }}>账号设置</button>}{!authDisabled && <button className="subtle" onClick={signOut}>退出</button>}</div>
     </header>
     {updateAvailable && <div className="update-banner" role="status"><span>系统已发布 v{appMeta?.version}，当前页面仍是 v{BUILD_VERSION}。</span><button onClick={reloadForUpdate}>更新并刷新</button></div>}
     {showAccountSettings && <section className="account-settings">
@@ -801,14 +806,14 @@ export default function App() {
       </form>
     </section>
     <section className="workspace">
-      <aside><h3>最近检视</h3>{reviews.length === 0 && <p className="muted">还没有报告</p>}{reviews.map((review) => <button className={active?.id === review.id ? "selected" : ""} onClick={() => setActive(review)} key={review.id}><b>{review.customer_name}</b><span>{review.summary.policy_count || 0} 张保单</span></button>)}</aside>
+      <aside><h3>最近检视</h3>{reviews.length === 0 && <p className="muted">还没有报告</p>}{reviews.map((review) => <button className={active?.id === review.id ? "selected" : ""} onClick={() => setActive(review)} key={review.id}><b>{review.customer_name}</b><span>{review.summary.policy_count == null ? "保单件数待核实" : `${review.summary.policy_count} 张保单`}</span></button>)}</aside>
       <article>
         {!active ? <div className="empty"><span>01</span><h3>从原始 PDF 开始</h3><p>金额和日期由确定性解析器负责，AI 永远不是事实源。</p></div> : <>
           <div className="report-head"><div><span className="eyebrow">保障全景</span><h2>{active.customer_name}</h2></div><div className="report-head-actions"><span className={`status ${active.status}`}>{active.status === "confirmed" ? "已确认" : "待校验"}</span><button className="delete-customer" disabled={hermesBusy} onClick={deleteCustomer}>删除客户资料</button></div></div>
-          <div className="metrics"><div><small>有效保单</small><strong>{active.summary.policy_count}</strong><span>张</span></div><div><small>累计已交</small><strong>{money(active.summary.total_paid)}</strong></div><div><small>现金价值</small><strong>{money(active.summary.cash_value)}</strong></div><div><small>账户价值</small><strong>{money(active.summary.account_value)}</strong></div><div><small>未来一年待交</small><strong>{money(active.summary.next_year_premium)}</strong></div></div>
+          <div className="metrics"><div><small>本次列示保单</small><strong>{active.summary.policy_count ?? "待核实"}</strong>{active.summary.policy_count != null && <span>张</span>}</div><div><small>累计已交</small><strong>{money(active.summary.total_paid)}</strong></div><div><small>现金价值</small><strong>{money(active.summary.cash_value)}</strong></div><div><small>账户价值</small><strong>{money(active.summary.account_value)}</strong></div><div><small>未来一年待交</small><strong>{money(active.summary.next_year_premium)}</strong></div></div>
           {active.status === "draft" && <div className="review-controls"><div><label>确认客户姓名<input value={customerName} onChange={(event) => setCustomerName(event.target.value)} /></label><button onClick={saveCustomerName}>保存姓名</button></div><p>解析结果必须由营销员确认后才能导出。</p></div>}
-          {active.status === "draft" && <PolicyEditor review={active} saving={policySaving} onSave={savePolicies} />}
-          {active.issues.length > 0 && <div className="issues"><b>发布前请核对</b>{active.issues.map((issue, index) => <div className={issue.resolved ? "issue resolved" : "issue"} key={index}><p>{issue.message}</p>{active.status === "draft" && !issue.resolved && issue.severity !== "info" && <button onClick={() => resolveIssue(index)}>已对照原报告确认</button>}{issue.resolved && <span>已确认</span>}</div>)}</div>}
+          {active.status === "draft" && <PolicyEditor review={active} saving={policySaving} onSave={savePolicies} onInspectSource={setSourceTarget} />}
+          {active.issues.length > 0 && <div className="issues"><b>发布前请核对</b>{active.issues.map((issue, index) => <div className={issue.resolved ? "issue resolved" : "issue"} key={index}><p>{issue.message}</p>{issue.source_pages?.length ? <button type="button" onClick={() => setSourceTarget({source_file_id: issue.source_file_id, page: issue.source_pages![0], label: "待核实事项来源"})}>查看问题原文 P{issue.source_pages[0]}</button> : null}{active.status === "draft" && !issue.resolved && issue.severity !== "info" && <button onClick={() => resolveIssue(index)}>已对照原报告确认</button>}{issue.resolved && <span>已确认</span>}</div>)}</div>}
           {active.status === "draft" && <button className="confirm" disabled={unresolved.length > 0} onClick={confirmReview}>{unresolved.length ? `还有 ${unresolved.length} 项待确认` : "确认数据并生成快照"}</button>}
           {active.status === "confirmed" && <div className="exports"><div><h3>导出正式报告</h3><p>PDF 密码可选；未填写时会导出未加密文件。离线 HTML 必须设置密码，长图始终未加密。</p>{exporting && <strong className="export-progress" role="status">正在生成 {exporting.toUpperCase()} · 已等待 {exportElapsed} 秒，请不要重复点击</strong>}</div><input type="password" value={exportPassword} onChange={(event) => setExportPassword(event.target.value)} placeholder="PDF 可选密码 · HTML 必填" /><div><button disabled={exporting !== null} onClick={() => download("pdf")}>{exporting === "pdf" ? `生成中 ${exportElapsed}s` : exportPassword ? "加密 PDF" : "PDF（未加密）"}</button><button className="unencrypted-export" disabled={exporting !== null} onClick={() => download("png")}>{exporting === "png" ? `生成中 ${exportElapsed}s` : "长图（未加密）"}</button><button disabled={exporting !== null} onClick={() => download("html")}>{exporting === "html" ? `生成中 ${exportElapsed}s` : "加密 HTML"}</button></div></div>}
           <nav className="report-tabs" aria-label="保单检视视角">
@@ -835,7 +840,8 @@ export default function App() {
 
           <section className="panorama-section" id="analysis-view">
             <div className="panorama-title"><div><span>03</span><h3>家庭保障自动解读</h3></div><p>{reportView.insights.method}。结论均来自已识别字段，并保留“待确认”状态。</p></div>
-            {reportView.insights.primaryConcern && <div className={`primary-concern priority-${reportView.insights.primaryConcern.priority.toLowerCase()}`}><span>{reportView.insights.primaryConcern.priority} 首要关注</span><b>{reportView.insights.primaryConcern.member}</b><p>{reportView.insights.primaryConcern.text}</p></div>}
+            <p className="assessment-boundary">{reportView.insights.assessment?.label || "资料不足，尚不能判断保障是否充足"} · 资料时点：{active.summary.report_date || "待确认"}。下列内容是识别事实与待核实事项，不是购买建议。</p>
+            {reportView.insights.primaryConcern && <div className={`primary-concern priority-${reportView.insights.primaryConcern.priority.toLowerCase()}`}><span>{reportView.insights.primaryConcern.priority} 核对顺序</span><b>{reportView.insights.primaryConcern.member}</b><p>{reportView.insights.primaryConcern.text}</p></div>}
             <div className="subsection-title"><h4>家庭保障状况梳理</h4><span>不使用总分，避免把资料缺失误判为保障不足</span></div>
             <div className="checklist-grid">{reportView.insights.checklist.map((item, index) => <div className={`checklist-card ${item.status}`} key={item.key}><div><span>{String(index + 1).padStart(2, "0")}</span><b>{item.title}</b><em>{({good: "已确认", attention: "需关注", pending: "待评估", info: "已识别"} as Record<string, string>)[item.status]}</em></div><strong>{item.finding}</strong><p>{item.basis}</p></div>)}</div>
             <div className="subsection-title"><h4>家庭保障亮点</h4><span>仅展示有字段依据的积极事实</span></div>
@@ -849,8 +855,8 @@ export default function App() {
 
           {active.schedules.length > 0 && <section className="panorama-section" id="payment-view">
             <div className="panorama-title"><div><span>04</span><h3>未来缴费与家庭现金流</h3></div><p>同时展示未来一年和未来十年待交费，是否形成压力仍需结合家庭收入与负债。</p></div>
-            <div className="cashflow-metrics"><div><span>未来一年待交</span><b>{money(active.summary.next_year_premium)}</b></div><div><span>未来十年待交</span><b>{money(active.summary.future_ten_year_premium || 0)}</b></div><div><span>未来全部待交</span><b>{money(active.summary.future_total_premium || 0)}</b></div></div>
-            <PremiumReconciliationEditor review={active} saving={premiumSaving} onSave={savePremiumReconciliation} />
+            <div className="cashflow-metrics"><div><span>未来一年待交</span><b>{money(active.summary.next_year_premium)}</b></div><div><span>未来十年待交</span><b>{money(active.summary.future_ten_year_premium)}</b></div><div><span>未来全部待交</span><b>{money(active.summary.future_total_premium)}</b></div></div>
+            <PremiumReconciliationEditor review={active} saving={premiumSaving} onSave={savePremiumReconciliation} onInspectSource={setSourceTarget} />
             {reportView.annualRows.length > 0 && <><div className="subsection-title"><h4>未来十年年度待交</h4><span>数据来自原报告“未来年度交费明细”</span></div><div className="annual-bars">{reportView.annualRows.map((item) => { const max = Math.max(...reportView.annualRows.map((row) => Number(row.amount) || 0), 1); return <div key={item.year}><span>{item.year}</span><i><u style={{width: `${Math.max(3, Number(item.amount) / max * 100)}%`}} /></i><b>{money(item.amount)}</b></div>; })}</div></>}
           </section>}
 
@@ -903,6 +909,7 @@ export default function App() {
         </>}
       </article>
     </section>
+    {active && sourceTarget && <Suspense fallback={<p role="status">正在加载本机原文对照…</p>}><SourcePDF key={`${active.id}-${sourceTarget.source_file_id || ""}-${sourceTarget.page}`} documents={active.summary.source_documents || []} files={localSources?.reviewId === active.id ? localSources.files : {}} target={sourceTarget} onClose={() => setSourceTarget(null)} /></Suspense>}
     <footer className="app-footer"><VersionStamp meta={appMeta} /><span>非保险公司官方系统 · 结论仅供参考与研究</span></footer>
   </main>;
 }

@@ -4,6 +4,8 @@ import re
 from collections import defaultdict
 from typing import Any
 
+from .money import format_money, sum_money
+
 CATEGORY_META = [
     ("critical", "重疾险", "重大疾病与疾病保障", "#8B1E3F"),
     ("medical", "医疗险", "医疗费用与住院保障", "#2878B5"),
@@ -25,7 +27,7 @@ COVERAGE_META = [
     ("nursing", "护理责任"),
     ("waiver", "保费豁免"),
 ]
-INSIGHT_VERSION = "deterministic-v1"
+INSIGHT_VERSION = "deterministic-v2"
 EDUCATION_CARDS = [
     {
         "key": "life",
@@ -81,7 +83,7 @@ ALLOCATION_META = {
 }
 
 RATE_CONTEXT = {
-    "title": "低利率时代是长期历史趋势",
+    "title": "利率变化与长期资金安排",
     "subtitle": "利率会波动，本模块不预测具体利率，只用于理解长期资金的再投资风险与账户分层。",
     "accounts": [
         {
@@ -154,12 +156,14 @@ def _coverage_amount_text(raw: Any) -> str | None:
     if raw in (None, "", "否"):
         return None
     value = str(raw).replace(",", "")
+    if not re.fullmatch(r"\d+(?:\.\d+)?(?:-\d+(?:\.\d+)?)?\*?", value):
+        return None
     numbers = [float(item) for item in re.findall(r"\d+(?:\.\d+)?", value)]
     if not numbers or max(numbers) <= 0:
         return None
     if "-" in value and len(numbers) >= 2:
-        return f"¥{numbers[0]:,.0f}–¥{numbers[1]:,.0f}{'*' if '*' in value else ''}"
-    return f"¥{numbers[0]:,.0f}"
+        return f"¥{numbers[0]:,.2f}–¥{numbers[1]:,.2f}{'*' if '*' in value else ''}"
+    return f"¥{numbers[0]:,.2f}"
 
 
 def _coverage_state(
@@ -178,7 +182,7 @@ def _coverage_state(
     amount = _coverage_amount_text(raw)
     if amount:
         return {"status": "confirmed", "label": amount, "count": count, "summaryKey": summary_key}
-    if raw not in (None, ""):
+    if raw not in (None, "") and re.fullmatch(r"0+(?:\.0+)?", str(raw).replace(",", "")):
         return {
             "status": "reported_zero",
             "label": "报告汇总为 ¥0",
@@ -191,6 +195,13 @@ def _coverage_state(
             "label": f"已见 {count} 张，额度待确认",
             "count": count,
             "summaryKey": None,
+        }
+    if raw not in (None, ""):
+        return {
+            "status": "needs_verification",
+            "label": "责任字段待核实",
+            "count": 0,
+            "summaryKey": summary_key,
         }
     return {"status": "not_seen", "label": "本次资料未见", "count": 0, "summaryKey": None}
 
@@ -213,16 +224,10 @@ def _build_insights(
     )
     medical_missing = len(members) - medical_seen
     children = by_relation.get("子女", [])
-    child_wealth = sum(
-        1 for member in children if member["coverage"]["wealth"]["status"] != "not_seen"
-    )
+    child_wealth = sum(1 for member in children if member["coverage"]["wealth"]["count"] > 0)
     parents = by_relation.get("父母", [])
-    parent_medical = sum(
-        1 for member in parents if member["coverage"]["medical"]["status"] != "not_seen"
-    )
-    parent_nursing = sum(
-        1 for member in parents if member["coverage"]["nursing"]["status"] != "not_seen"
-    )
+    parent_medical = sum(1 for member in parents if member["coverage"]["medical"]["count"] > 0)
+    parent_nursing = sum(1 for member in parents if member["coverage"]["nursing"]["count"] > 0)
 
     relevant_beneficiaries: list[str | None] = []
     for policy in policies:
@@ -252,21 +257,23 @@ def _build_insights(
         {
             "key": "family_medical",
             "title": "家庭成员医疗保障",
-            "status": "attention" if medical_missing else "good",
-            "finding": f"{medical_seen} 位已见医疗类保单，{medical_missing} 位本次资料未见",
-            "basis": "按主险及附加险名称和险种类别识别；额度仍以合同为准。",
+            "status": "pending",
+            "finding": (
+                f"本次列出的成员中，{medical_seen} 位已见医疗类保单，{medical_missing} 位未见"
+            ),
+            "basis": "家庭名单尚需客户确认；按名称归类不能证明医疗责任适合或保障足额。",
         },
         {
             "key": "own_critical",
             "title": "客户本人重疾责任",
-            "status": "good" if own_critical["status"] == "confirmed" else "pending",
+            "status": "info" if own_critical["status"] == "confirmed" else "pending",
             "finding": own_critical["label"],
             "basis": "金额来自原报告中客户作为被保险人的保障责任汇总。",
         },
         {
             "key": "own_life",
             "title": "客户本人身故责任",
-            "status": "good" if own_life["status"] == "confirmed" else "pending",
+            "status": "info" if own_life["status"] == "confirmed" else "pending",
             "finding": own_life["label"],
             "basis": "区间值可能随出险原因变化，不等同于任一场景必然给付金额。",
         },
@@ -310,15 +317,15 @@ def _build_insights(
             "title": "未来缴费安排",
             "status": "pending",
             "finding": (
-                f"未来一年约 ¥{float(summary.get('next_year_premium') or 0):,.0f}；"
-                f"未来十年约 ¥{float(summary.get('future_ten_year_premium') or 0):,.0f}"
+                f"未来一年 {format_money(summary.get('next_year_premium'))}；"
+                f"未来十年 {format_money(summary.get('future_ten_year_premium'))}"
             ),
             "basis": "是否形成缴费压力仍需补充家庭收入、负债和可支配现金流。",
         },
         {
             "key": "beneficiary",
             "title": "受益人信息完整度",
-            "status": "good"
+            "status": "info"
             if relevant_beneficiaries
             and len(known_beneficiaries) == len(relevant_beneficiaries)
             and not legal
@@ -335,11 +342,15 @@ def _build_insights(
         {
             "key": "quality",
             "title": "分析资料完整度",
-            "status": "good" if not sum(missing.values()) else "pending",
+            "status": "info" if policies and not sum(missing.values()) else "pending",
             "finding": (
                 "主险名称、被保险人和日期均已识别"
-                if not sum(missing.values())
-                else f"仍有 {sum(missing.values())} 个核心字段待确认"
+                if policies and not sum(missing.values())
+                else (
+                    f"仍有 {sum(missing.values())} 个核心字段待确认"
+                    if policies
+                    else "本次没有可核对的保单明细"
+                )
             ),
             "basis": "成员级保障额度仍有较多待确认项，当前不进行个性化保额达标评分。",
         },
@@ -351,7 +362,7 @@ def _build_insights(
     if any(
         policy.get("applicant") == "本人" and policy.get("insured") != "本人" for policy in policies
     ):
-        highlights.append("已识别到客户本人为配偶、子女或父母安排的保单，家庭保障具有跨成员规划。")
+        highlights.append("已识别到本人为其他成员投保的记录，家庭成员范围仍需核实。")
     protected_family = sum(
         1
         for member in members
@@ -360,9 +371,9 @@ def _build_insights(
     )
     if protected_family:
         highlights.append(f"{protected_family} 位家庭成员同时已见重疾类和医疗类保单。")
-    if own and own["coverage"]["wealth"]["status"] != "not_seen":
+    if own and own["coverage"]["wealth"]["count"] > 0:
         highlights.append("客户本人已见年金、养老或两全类保单，可进一步核对长期领取现金流。")
-    if own and own["coverage"]["nursing"]["status"] != "not_seen":
+    if own and own["coverage"]["nursing"]["count"] > 0:
         highlights.append("客户本人已见护理类保障，可进一步核对失能定义和给付方式。")
     if summary.get("annual_premiums"):
         highlights.append("原报告包含未来十年缴费计划，便于提前安排家庭现金流。")
@@ -415,8 +426,9 @@ def _build_insights(
                         "priority": "P0" if key == "medical" else priority,
                         "category": key,
                         "text": (
-                            f"原报告{label}责任汇总为 0 元，且未识别到相关主险或附加险，"
-                            "建议优先核对其他保单或团体保障。"
+                            f"原报告{label}责任汇总为 0 元；"
+                            f"本次按名称识别到 {state['count']} 张相关保单，"
+                            "需核实汇总口径、合同及其他保障，不能认定客户没有该责任。"
                         ),
                     }
                 )
@@ -451,16 +463,34 @@ def _build_insights(
     all_attention.sort(key=lambda item: priority_rank[item["priority"]])
     primary = all_attention[0] if all_attention else None
 
+    for item in checklist:
+        item["fact_status"] = "identified" if item["status"] == "info" else "needs_verification"
+        item["assessment_status"] = "insufficient_information"
+        item["rule_version"] = INSIGHT_VERSION
+        item["field_refs"] = ["summary.coverage", "policies"]
     return {
         "version": INSIGHT_VERSION,
-        "method": "固定规则 + 字段证据，不调用 AI",
+        "method": "固定规则 + 字段证据；仅作资料核对，不判断保额足额，不调用 AI",
+        "assessment": {
+            "status": "insufficient_information",
+            "family_roster_confirmed": bool(summary.get("family_roster_confirmed")),
+            "as_of": summary.get("report_date"),
+            "label": "资料不足，尚不能判断保障是否充足",
+            "missing": [
+                "完整家庭名单与已有保障",
+                "客户家庭责任与财务需求",
+                "合同及最新缴费续保记录",
+            ],
+        },
         "checklist": checklist,
         "highlights": highlights[:6],
         "memberAttention": member_attention,
         "primaryConcern": primary,
         "disclaimer": (
-            "自动解读只反映本次上传资料；“本次资料未见”不等于客户没有该保障，"
-            "正式建议需由营销员核对合同与客户需求。"
+            f"资料时点：{summary.get('report_date') or '未识别，待确认'}。"
+            "已识别事实不等于保障足额；核对顺序不是增购优先级。"
+            "完整家庭名单、责任、财务及合同资料未核实前，不能判断保障缺口。"
+            "可以得出资料不足、先核实现有保障或无需增购；不据此推荐产品。"
         ),
     }
 
@@ -498,13 +528,15 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
                 "color": color,
                 "count": len(items),
                 "memberCount": len({item.get("insured") or "待确认" for item in items}),
-                "totalPaid": round(sum(float(item.get("total_paid") or 0) for item in items), 2),
-                "cashValue": round(sum(float(item.get("cash_value") or 0) for item in items), 2),
+                "totalPaid": sum_money([item.get("total_paid") for item in items]),
+                "cashValue": sum_money([item.get("cash_value") for item in items]),
                 "policies": items,
             }
         )
 
     summary = data.get("summary") or {}
+    for name in summary.get("household_members") or []:
+        member_policies.setdefault(name, [])
     summary_coverage = summary.get("coverage") or {}
     members = []
     for name in sorted(member_policies, key=_member_sort_key):
@@ -525,18 +557,18 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
                     for key, *_ in CATEGORY_META
                     if key != "other"
                 },
-                "totalPaid": round(
-                    sum(float(item.get("total_paid") or 0) for item in member_policies[name]), 2
-                ),
-                "cashValue": round(
-                    sum(float(item.get("cash_value") or 0) for item in member_policies[name]), 2
-                ),
+                "totalPaid": sum_money([item.get("total_paid") for item in member_policies[name]]),
+                "cashValue": sum_money([item.get("cash_value") for item in member_policies[name]]),
             }
         )
 
     coverage = summary_coverage
     coverage_rows = [
-        {"key": key, "label": label, "value": coverage[key]}
+        {
+            "key": key,
+            "label": label,
+            "value": "待核实" if coverage[key] in (None, "") else coverage[key],
+        }
         for key, label in COVERAGE_META
         if key in coverage
     ]
@@ -572,13 +604,13 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
         schedule_rows.append(
             {
                 "month": item.get("month") or "月份待确认",
-                "amount": float(item.get("amount") or 0),
+                "amount": item.get("amount"),
                 "policyCount": len(numbers),
                 "policyNumbers": numbers,
                 "lineItems": list(item.get("line_items") or []),
                 "lineItemsComplete": bool(item.get("line_items_complete")),
-                "calculatedAmount": float(item.get("calculated_amount") or 0),
-                "difference": float(item.get("difference") or 0),
+                "calculatedAmount": item.get("calculated_amount"),
+                "difference": item.get("difference"),
                 "sourcePages": list(item.get("source_pages") or []),
             }
         )
@@ -600,5 +632,8 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
         "classificationNote": (
             "险种结构按主险名称和类别归类；家庭矩阵同时扫描附加险。存在相关保单不代表保障额度充足。"
         ),
-        "valueNote": "险种与成员分项金额为已识别主险字段合计；总览金额以原报告汇总页为准。",
+        "valueNote": (
+            "金额按当前审核数据呈现；原报告概览与主险明细可能存在口径差异。"
+            "待核实项不按零处理，也不据累计保费判断家庭资产。"
+        ),
     }

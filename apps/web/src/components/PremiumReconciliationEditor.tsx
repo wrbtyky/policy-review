@@ -1,5 +1,6 @@
 import {useEffect, useMemo, useState} from "react";
-import type {PremiumLineItem, Review, ScheduleRecord} from "../types";
+import type {PremiumLineItem, Review, ScheduleRecord, SourceTarget} from "../types";
+import {money, sumAmounts} from "../currency";
 
 type Basis = "reported" | "schedule";
 
@@ -7,17 +8,16 @@ type Props = {
   review: Review;
   saving: boolean;
   onSave: (
-    schedules: ScheduleRecord[], selectedBasis: Basis, note: string, reportedTotal: number,
+    schedules: ScheduleRecord[], selectedBasis: Basis, note: string, reportedTotal: number | null,
   ) => Promise<void>;
+  onInspectSource?: (target: SourceTarget) => void;
 };
 
-const money = (value: number) => new Intl.NumberFormat("zh-CN", {
-  style: "currency", currency: "CNY", minimumFractionDigits: 2,
-}).format(Number(value) || 0);
-
 const STATUS_COPY: Record<string, {label: string; detail: string}> = {
-  matched: {label: "金额一致", detail: "原报告概览与逐月明细已经勾稽一致。"},
-  source_inconsistent: {label: "原报告自身不一致", detail: "PDF 概览与 PDF 逐月表给出了不同的金额。"},
+  matched: {label: "已识别金额勾稽一致", detail: "概览、月度与逐保单金额已勾稽；仍须核实期间边界、漏页和原文。滚动一年可能跨 13 个自然月份。"},
+  source_inconsistent: {label: "差异原因待核实", detail: "已识别的概览与月度表金额不同。请排查漏页、错行、重复、期间及原报告差异，不能直接归责原报告。"},
+  unavailable: {label: "金额资料不足", detail: "缺少概览或月度金额，不能判定一致；请先核对原文并补齐。"},
+  totals_only: {label: "仅总额相等，逐单未核验", detail: "总额相等不代表逐保单明细完整，请对照原文并保留未核实说明。"},
   incomplete: {label: "月份不完整", detail: "月度表可能存在续页漏读，请补充缺失月份后再确认。"},
   month_mismatch: {label: "月内明细不平", detail: "部分月份的总额与逐保单金额合计不一致。"},
 };
@@ -31,24 +31,24 @@ function editableSchedules(rows: ScheduleRecord[]): ScheduleRecord[] {
   }));
 }
 
-export default function PremiumReconciliationEditor({review, saving, onSave}: Props) {
+export default function PremiumReconciliationEditor({review, saving, onSave, onInspectSource}: Props) {
   const reconciliation = review.summary.premium_reconciliation;
   const [schedules, setSchedules] = useState(() => editableSchedules(review.schedules));
   const [selectedBasis, setSelectedBasis] = useState<Basis | "">(
     reconciliation?.selected_basis || "",
   );
   const [note, setNote] = useState(reconciliation?.confirmation_note || "");
-  const [reportedTotal, setReportedTotal] = useState(reconciliation?.reported_total || 0);
+  const [reportedTotal, setReportedTotal] = useState<number | null>(reconciliation?.reported_total ?? null);
 
   useEffect(() => {
     setSchedules(editableSchedules(review.schedules));
     setSelectedBasis(review.summary.premium_reconciliation?.selected_basis || "");
     setNote(review.summary.premium_reconciliation?.confirmation_note || "");
-    setReportedTotal(review.summary.premium_reconciliation?.reported_total || 0);
+    setReportedTotal(review.summary.premium_reconciliation?.reported_total ?? null);
   }, [review.id, review.revision, review.schedules, review.summary.premium_reconciliation]);
 
   const calculatedScheduleTotal = useMemo(
-    () => schedules.reduce((total, row) => total + (Number(row.amount) || 0), 0),
+    () => sumAmounts(schedules.map((row) => row.amount)),
     [schedules],
   );
   if (!reconciliation || (review.schema_version ?? review.schemaVersion ?? 1) < 2) {
@@ -79,8 +79,8 @@ export default function PremiumReconciliationEditor({review, saving, onSave}: Pr
   function addLineItem(rowIndex: number) {
     const row = schedules[rowIndex];
     patchSchedule(rowIndex, {
-      line_items: [...(row.line_items || []), {policy_number: "", amount: 0, source: "manual"}],
-      line_items_complete: true,
+      line_items: [...(row.line_items || []), {policy_number: "", amount: null, source: "manual"}],
+      line_items_complete: false,
     });
   }
 
@@ -96,26 +96,27 @@ export default function PremiumReconciliationEditor({review, saving, onSave}: Pr
     const additions = missingMonths
       .filter((month) => !schedules.some((row) => row.month === month))
       .map((month) => ({
-        month, amount: 0, policy_numbers: [], line_items: [], line_items_complete: false,
-        calculated_amount: 0, difference: 0, source_pages: [], review_state: "edited" as const,
+        month, amount: null, policy_numbers: [], line_items: [], line_items_complete: false,
+        calculated_amount: null, difference: null, source_pages: [], review_state: "edited" as const,
       }));
-    setSchedules((current) => [...current, ...additions].sort((a, b) => a.month.localeCompare(b.month, "zh-CN")));
+    setSchedules((current) => [...current, ...additions].sort((a, b) => a.month.localeCompare(b.month, "zh-CN", {numeric: true})));
     setSelectedBasis("");
   }
 
   const noteRequired = reconciliation.status !== "matched";
-  const canSave = Boolean(selectedBasis) && (!noteRequired || note.trim().length > 0);
+  const canSave = Boolean(selectedBasis) && reportedTotal !== null && calculatedScheduleTotal !== null
+    && (!noteRequired || note.trim().length > 0);
 
   return <section className={`premium-reconciliation status-${reconciliation.status}`} aria-labelledby="premium-reconciliation-title">
     <div className="reconciliation-heading">
-      <div><span className="eyebrow">PREMIUM RECONCILIATION</span><h4 id="premium-reconciliation-title">未来一年缴费核对</h4></div>
+      <div><h4 id="premium-reconciliation-title">未来一年缴费核对</h4></div>
       <span className="reconciliation-status">{status.label}</span>
     </div>
     <p className="reconciliation-explainer">{status.detail}</p>
     <div className="reconciliation-metrics">
       <div><span>原报告概览</span><b>{money(reportedTotal)}</b><small>PDF 顶部汇总</small></div>
       <div><span>逐月明细合计</span><b>{money(calculatedScheduleTotal)}</b><small>当前表格计算值</small></div>
-      <div><span>两者差额</span><b>{money(reportedTotal - calculatedScheduleTotal)}</b><small>概览减逐月</small></div>
+      <div><span>两者差额</span><b>{money(reportedTotal == null || calculatedScheduleTotal == null ? null : Math.round((reportedTotal - calculatedScheduleTotal) * 100) / 100)}</b><small>概览减逐月；不是原因判断</small></div>
       <div><span>来源页码</span><b>{(reconciliation.source_pages || []).map((page) => `P${page}`).join("、") || "待确认"}</b><small>原 PDF 月度章节</small></div>
     </div>
     {missingMonths.length > 0 && <div className="missing-months">
@@ -124,19 +125,20 @@ export default function PremiumReconciliationEditor({review, saving, onSave}: Pr
     </div>}
     <div className="premium-month-list">
       {schedules.map((row, rowIndex) => {
-        const lineTotal = (row.line_items || []).reduce((total, item) => total + (Number(item.amount) || 0), 0);
-        const lineDifference = Number(row.amount) - lineTotal;
-        return <details key={`${row.month}-${rowIndex}`} open={Math.abs(lineDifference) > 0.01}>
+        const lineTotal = sumAmounts((row.line_items || []).map((item) => item.amount));
+        const lineDifference = row.amount == null || lineTotal == null ? null : Math.round((row.amount - lineTotal) * 100) / 100;
+        return <details key={`${row.month}-${rowIndex}`} open={lineDifference !== null && Math.abs(lineDifference) >= 0.01}>
           <summary>
             <b>{row.month}</b><span>{money(row.amount)}</span>
             <em>{(row.policy_numbers || []).length} 张保单</em>
             <small>{(row.source_pages || []).map((page) => `原文 P${page}`).join("、") || "人工补充"}</small>
           </summary>
+          {onInspectSource && <button type="button" className="source-open-button" onClick={() => onInspectSource({source_file_id: row.source_file_id, page: row.source_pages?.[0] || 1, label: `${row.month}月度原表`})}>对照原始页面</button>}
           <div className="month-total-editor">
             <label>月度表金额<input type="number" min="0" step="0.01" disabled={review.status !== "draft"}
-              value={row.amount} onChange={(event) => patchSchedule(rowIndex, {amount: Math.max(0, Number(event.target.value) || 0)})} /></label>
+              value={row.amount ?? ""} placeholder="未取得，不是 0" onChange={(event) => patchSchedule(rowIndex, {amount: event.target.value === "" ? null : Number(event.target.value)})} /></label>
             <div><span>逐保单合计</span><b>{row.line_items_complete ? money(lineTotal) : "明细待补充"}</b></div>
-            {row.line_items_complete && Math.abs(lineDifference) > 0.01 && <strong>本月相差 {money(lineDifference)}</strong>}
+            {row.line_items_complete && lineDifference !== null && Math.abs(lineDifference) >= 0.01 && <strong>本月相差 {money(lineDifference)}</strong>}
           </div>
           <div className="premium-line-items">
             {(row.line_items || []).map((item, itemIndex) => <div className="premium-line-item" key={`${item.policy_number}-${itemIndex}`}>
@@ -144,8 +146,8 @@ export default function PremiumReconciliationEditor({review, saving, onSave}: Pr
                 onChange={(event) => patchLineItem(rowIndex, itemIndex, {policy_number: event.target.value})} /></label>
               <label>产品名称<input disabled={review.status !== "draft"} value={item.product_name || ""}
                 onChange={(event) => patchLineItem(rowIndex, itemIndex, {product_name: event.target.value || null})} /></label>
-              <label>本月金额<input type="number" min="0" step="0.01" disabled={review.status !== "draft"} value={item.amount}
-                onChange={(event) => patchLineItem(rowIndex, itemIndex, {amount: Math.max(0, Number(event.target.value) || 0)})} /></label>
+              <label>本月金额<input type="number" min="0" step="0.01" disabled={review.status !== "draft"} value={item.amount ?? ""}
+                onChange={(event) => patchLineItem(rowIndex, itemIndex, {amount: event.target.value === "" ? null : Number(event.target.value)})} /></label>
               <span>{item.source_page ? `原文 P${item.source_page}` : "人工补充"}</span>
               {review.status === "draft" && <button className="remove-line-item" onClick={() => removeLineItem(rowIndex, itemIndex)}>删除</button>}
             </div>)}
@@ -157,8 +159,8 @@ export default function PremiumReconciliationEditor({review, saving, onSave}: Pr
     {review.status === "draft" && <div className="premium-decision">
       <h5>选择正式报告采用口径</h5>
       <label className="reported-total-editor">原报告概览金额（识别错误时可修正）
-        <input type="number" min="0" step="0.01" value={reportedTotal}
-          onChange={(event) => { setReportedTotal(Math.max(0, Number(event.target.value) || 0)); setSelectedBasis(""); }} />
+        <input type="number" min="0" step="0.01" value={reportedTotal ?? ""} placeholder="未取得，不是 0"
+          onChange={(event) => { setReportedTotal(event.target.value === "" ? null : Number(event.target.value)); setSelectedBasis(""); }} />
       </label>
       <div className="basis-options">
         <label><input type="radio" name="premium-basis" checked={selectedBasis === "reported"} onChange={() => setSelectedBasis("reported")} />
@@ -166,6 +168,7 @@ export default function PremiumReconciliationEditor({review, saving, onSave}: Pr
         <label><input type="radio" name="premium-basis" checked={selectedBasis === "schedule"} onChange={() => setSelectedBasis("schedule")} />
           <span>采用当前逐月合计<b>{money(calculatedScheduleTotal)}</b></span></label>
       </div>
+      <p>采用口径只决定展示金额，不代表差异原因已经解释或逐单核验完成。</p>
       <label className="reconciliation-note">核对说明{noteRequired && "（必填）"}
         <textarea rows={3} value={note} onChange={(event) => setNote(event.target.value)} placeholder="例如：已对照原 PDF，确认采用逐月明细合计。" />
       </label>

@@ -53,12 +53,12 @@ def test_multiple_policy_headers_are_paired_with_detail_groups_in_order() -> Non
 保单号:T004**0002 友邦保险
 个人
  主险 友邦守护宝贝(2021)医疗保险 身故受益人法定
-• 被保人:子女-*俊佑 • 投保人:本人
+• 被保人:子女-*甲 • 投保人:本人
 • 险种类别:健康-医疗保险
 • 生效日期:2025-08-30 • 满期日期:2026-08-30
 个人
  主险 友邦欣安益(2023)意外伤害保险 身故受益人法定
-• 被保人:子女-*蔓婕 • 投保人:本人
+• 被保人:子女-*乙 • 投保人:本人
 • 险种类别:意外伤害保险
 • 生效日期:2025-09-29 • 满期日期:2026-09-29
 """
@@ -68,9 +68,9 @@ def test_multiple_policy_headers_are_paired_with_detail_groups_in_order() -> Non
     assert not issues
     assert [policy["policy_number"] for policy in policies] == ["T109**0001", "T004**0002"]
     assert policies[0]["product_name"] == "友邦守护宝贝(2021)医疗保险"
-    assert policies[0]["insured"] == "子女-*俊佑"
+    assert policies[0]["insured"] == "子女-*甲"
     assert policies[1]["product_name"] == "友邦欣安益(2023)意外伤害保险"
-    assert policies[1]["insured"] == "子女-*蔓婕"
+    assert policies[1]["insured"] == "子女-*乙"
 
 
 def test_monthly_schedule_includes_untitled_continuation_pages() -> None:
@@ -112,7 +112,7 @@ def test_scanned_pdf_reports_missing_ocr_cleanly(tmp_path: Path, monkeypatch) ->
         raise RuntimeError("OCR runtime unavailable")
 
     monkeypatch.setattr("app.parser.fitz.open", unavailable)
-    with pytest.raises(UnsupportedReportError, match="扫描型 PDF.*OCR 不可用"):
+    with pytest.raises(UnsupportedReportError, match="扫描页.*OCR"):
         parse_pdf(scanned, "")
 
 
@@ -196,6 +196,26 @@ def test_merge_reports_rejects_different_customer_names() -> None:
 
     with pytest.raises(ValueError, match="客户姓名不一致"):
         merge_reports([first, second])
+
+
+def test_merge_keeps_source_page_with_its_original_document():
+    first = _report_with_policy(source_file_id="file-a", confidence=0.9, source_pages=[5])
+    second = _report_with_policy(source_file_id="file-b", confidence=0.98, source_pages=[8])
+    merged = merge_reports([first, second])
+    assert merged.policies[0]["source_file_id"] == "file-b"
+    assert merged.policies[0]["source_pages"] == [8]
+    assert len(merged.policies[0]["source_variants"]) == 2
+    assert any(item["code"] == "MULTI_SOURCE_IDENTITY_UNVERIFIED" for item in merged.issues)
+
+
+def test_merge_does_not_equate_unknown_schedule_amount_with_explicit_zero():
+    first = _report_with_policy()
+    second = _report_with_policy()
+    first.schedules = [{"month": "2026年1月", "amount": None}]
+    second.schedules = [{"month": "2026年1月", "amount": 0}]
+    merged = merge_reports([first, second])
+    assert any(item["code"] == "PREMIUM_SCHEDULE_CONFLICT" for item in merged.issues)
+    assert merged.schedules[0]["amount"] is None
 
 
 @pytest.mark.parametrize("unknown_name", [None, "", "待确认客户", "未知客户"])

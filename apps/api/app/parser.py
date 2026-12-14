@@ -12,9 +12,11 @@ from typing import Any
 import fitz
 from pypdf import PdfReader, PdfWriter
 
+from .money import decimal_money, sum_money
+from .money import money as parse_money
 from .premium import build_reconciliation, normalize_schedule, sync_premium_issues
 
-PARSER_VERSION = "cbitc-v4"
+PARSER_VERSION = "cbitc-v5"
 POLICY_NUMBER_RE = re.compile(r"\b[A-Z0-9]{4,5}\*{2}[A-Z0-9]{4}\b")
 POLICY_HEADER_RE = re.compile(r"保单号[：:]\s*([A-Z0-9]{4,5}\*{2}[A-Z0-9]{4})\s*([^\n]*)")
 POLICY_DETAIL_GROUP_RE = re.compile(r"(?:个人|团体)\s*\n?\s*主险\s+")
@@ -49,10 +51,11 @@ def normalize_text(value: str) -> str:
     return re.sub(r"\n{3,}", "\n\n", value).strip()
 
 
-def _number(raw: str | None, multiplier: float = 1.0) -> float:
+def _number(raw: str | None, multiplier: float = 1.0) -> float | None:
     if not raw:
-        return 0.0
-    return round(float(raw.replace(",", "").replace(" ", "")) * multiplier, 2)
+        return None
+    amount = decimal_money(raw.replace(" ", ""))
+    return parse_money(amount * decimal_money(multiplier))
 
 
 def _first(pattern: str, text: str, flags: int = 0, default: str | None = None) -> str | None:
@@ -87,27 +90,45 @@ def decrypted_pdf_bytes(path: Path, password: str) -> bytes:
     return output.getvalue()
 
 
-def _extract_pages(path: Path, password: str, reader: PdfReader) -> list[str]:
-    pages = [normalize_text(page.extract_text() or "") for page in reader.pages]
-    needs_ocr = not any("有效保单件数" in page for page in pages) and sum(map(len, pages)) < 2_000
-    if not needs_ocr:
+class ExtractedPages(list[str]):
+    """Text with explicit unresolved image-page evidence, never silent OCR loss."""
+
+    def __init__(self, pages: list[str]) -> None:
+        super().__init__(pages)
+        self.unverified_ocr_pages: list[int] = []
+
+
+def _extract_pages(path: Path, password: str, reader: PdfReader) -> ExtractedPages:
+    pages = ExtractedPages([normalize_text(page.extract_text() or "") for page in reader.pages])
+    candidates = [index for index, text in enumerate(pages) if len(text.strip()) < 80]
+    if not candidates:
         return pages
     try:
         with fitz.open(path) as document:
             if document.needs_pass and not document.authenticate(password):
                 raise PDFPasswordError("PDF 密码错误")
             languages = os.getenv("APP_OCR_LANGUAGES", "chi_sim+eng")
-            ocr_pages: list[str] = []
-            for page in document:
-                text_page = page.get_textpage_ocr(language=languages, dpi=200, full=True)
-                ocr_pages.append(normalize_text(page.get_text("text", textpage=text_page)))
+            for index in candidates:
+                page = document[index]
+                if not page.get_images():
+                    continue
+                try:
+                    text_page = page.get_textpage_ocr(language=languages, dpi=200, full=True)
+                    recovered = normalize_text(page.get_text("text", textpage=text_page))
+                    if not recovered:
+                        raise ValueError("empty OCR")
+                    pages[index] = recovered
+                except Exception:
+                    pages.unverified_ocr_pages.append(index + 1)
     except PDFPasswordError:
         raise
     except Exception as exc:
         raise UnsupportedReportError(
-            "检测到扫描型 PDF，但当前环境的中文 OCR 不可用；请安装 Tesseract chi_sim 语言包。"
+            "无法提取扫描页，请检查 OCR 环境或提供可读取的原始报告。"
         ) from exc
-    return ocr_pages
+    if pages.unverified_ocr_pages and not any("有效保单件数" in text for text in pages):
+        raise UnsupportedReportError("扫描型报告未能完整读取，需安装中文 OCR 后重试")
+    return pages
 
 
 def _parse_summary(pages: list[str]) -> tuple[dict[str, Any], int]:
@@ -116,15 +137,15 @@ def _parse_summary(pages: list[str]) -> tuple[dict[str, Any], int]:
         raise UnsupportedReportError("未识别到中国银保信保单概览")
     text = pages[overview_index]
 
-    def count(label: str) -> int:
+    def count(label: str) -> int | None:
         match = re.search(rf"(\d+)件\s*{label}", text)
-        return int(match.group(1)) if match else 0
+        return int(match.group(1)) if match else None
 
     def ten_thousand(label: str, value_first: bool = False) -> float:
         before = re.search(rf"([\d,.]+)万元\s*{label}", text)
         after = re.search(rf"{label}\s*([\d,.]+)万元", text)
         match = (before or after) if value_first else (after or before)
-        return _number(match.group(1), 10_000) if match else 0.0
+        return _number(match.group(1), 10_000) if match else None
 
     all_text = "\n".join(pages[:5])
     report_date = _first(r"(20\d{2}-\d{2}-\d{2})\s+\d{2}:\d{2}:\d{2}", all_text)
@@ -141,7 +162,7 @@ def _parse_summary(pages: list[str]) -> tuple[dict[str, Any], int]:
             "cash_value": ten_thousand("现金价值"),
             "account_value": ten_thousand("账户价值"),
             "dividends": ten_thousand("累计红利"),
-            "next_year_premium": 0.0,
+            "next_year_premium": None,
             "coverage": {},
         },
         overview_index + 1,
@@ -187,7 +208,7 @@ def _parse_policy_segment(
             }
         )
 
-    def money(label: str) -> float:
+    def money(label: str) -> float | None:
         return _number(_first(rf"{label}[：:]\s*([\d,]+(?:\.\d+)?)", detail))
 
     confidence = 0.98 if product and applicant_insured else 0.78
@@ -282,9 +303,9 @@ def _parse_policies(pages: list[str]) -> tuple[list[dict[str, Any]], list[dict[s
                 "expiry_date": None,
                 "payment_frequency": None,
                 "payment_period": None,
-                "total_paid": 0.0,
-                "cash_value": 0.0,
-                "account_value": 0.0,
+                "total_paid": None,
+                "cash_value": None,
+                "account_value": None,
                 "beneficiary_type": None,
                 "riders": [],
                 "source_pages": [],
@@ -321,17 +342,26 @@ def _parse_coverage(pages: list[str]) -> dict[str, Any]:
         match = re.search(rf"{re.escape(label)}\s+([\d,.]+(?:-[\d,.]+)?\*?)", text)
         if match:
             result[key] = match.group(1)
-    result["waiver"] = "是" if re.search(r"豁免\s+是", text) else "否"
+    waiver = re.search(r"豁免\s+(是|否)", text)
+    result["waiver"] = waiver.group(1) if waiver else None
     return result
 
 
 def _monthly_section_pages(pages: list[str]) -> list[tuple[int, str]]:
-    start = next((index for index, value in enumerate(pages) if "月度交费备忘录" in value), -1)
+    start = next(
+        (
+            index
+            for index, value in enumerate(pages)
+            if "月度交费备忘录" in value
+            and re.search(r"未来\s*1年.*?月度待交费金额合计|月份\s+保单号", value)
+        ),
+        -1,
+    )
     if start < 0:
         return []
-    stop_headings = ("未来年度交费明细", "保单明细", "保障责任明细")
+    stop_headings = ("未来年度交费明细", "未来年度交费总览", "保单明细", "保障责任明细")
     result: list[tuple[int, str]] = []
-    for index in range(start, min(len(pages), start + 5)):
+    for index in range(start, len(pages)):
         value = pages[index]
         if index > start:
             stop_positions = [value.find(heading) for heading in stop_headings if heading in value]
@@ -344,7 +374,7 @@ def _monthly_section_pages(pages: list[str]) -> list[tuple[int, str]]:
     return result
 
 
-def _parse_schedules(pages: list[str]) -> tuple[float, list[dict[str, Any]]]:
+def _parse_schedules(pages: list[str]) -> tuple[float | None, list[dict[str, Any]]]:
     section_pages = _monthly_section_pages(pages)
     text = "\n".join(f"__PAGE_{page}__\n{value}" for page, value in section_pages)
     total = _number(_first(r"未来\s*1年\s*的月度待交费金额合计为\s*([\d,.]+)元", text))
@@ -353,24 +383,46 @@ def _parse_schedules(pages: list[str]) -> tuple[float, list[dict[str, Any]]]:
     for index, match in enumerate(matches):
         end = matches[index + 1].start() if index + 1 < len(matches) else len(text)
         block = text[match.end() : end]
-        amounts = re.findall(r"([\d,]+\.\d{2})", block)
+        amount_matches = list(re.finditer(r"([\d,]+\.\d{2})", block))
+        amounts = [item.group(1) for item in amount_matches]
         policy_numbers = POLICY_NUMBER_RE.findall(block)
         if amounts:
             page_markers = re.findall(r"__PAGE_(\d+)__", text[: match.start()])
             source_page = int(page_markers[-1]) if page_markers else None
             unique_numbers = list(dict.fromkeys(policy_numbers))
             detail_amounts = amounts[:-1]
-            complete = bool(unique_numbers) and len(detail_amounts) == len(unique_numbers)
+            pairs = list(
+                re.finditer(
+                    rf"({POLICY_NUMBER_RE.pattern})\s+(?:[^\d\n*]{{1,40}}\s+)?"
+                    r"([\d,]+\.\d{2})",
+                    block,
+                )
+            )
+            complete = (
+                bool(unique_numbers)
+                and len(detail_amounts) == len(unique_numbers)
+                and [pair.group(1) for pair in pairs] == unique_numbers
+                and [pair.group(2) for pair in pairs] == detail_amounts
+            )
+            if not unique_numbers and amounts == ["0.00", "0.00"]:
+                complete = True
             line_items = []
-            if complete:
+            if complete and unique_numbers:
                 line_items = [
                     {
                         "policy_number": policy_number,
                         "amount": _number(amount),
-                        "source_page": source_page,
+                        "source_page": (
+                            int(re.findall(r"__PAGE_(\d+)__", block[: pair.start()])[-1])
+                            if re.findall(r"__PAGE_(\d+)__", block[: pair.start()])
+                            else source_page
+                        ),
+                        "source_row_hash": hashlib.sha256(pair.group(0).encode()).hexdigest(),
                         "source": "parser",
                     }
-                    for policy_number, amount in zip(unique_numbers, detail_amounts, strict=True)
+                    for policy_number, amount, pair in zip(
+                        unique_numbers, detail_amounts, pairs, strict=True
+                    )
                 ]
             schedules.append(
                 normalize_schedule(
@@ -380,11 +432,48 @@ def _parse_schedules(pages: list[str]) -> tuple[float, list[dict[str, Any]]]:
                         "policy_numbers": unique_numbers,
                         "line_items": line_items,
                         "line_items_complete": complete,
-                        "source_pages": [source_page] if source_page else [],
+                        "source_pages": sorted(
+                            set(
+                                ([source_page] if source_page else [])
+                                + [
+                                    int(value)
+                                    for value in re.findall(
+                                        r"__PAGE_(\d+)__", block[: amount_matches[-1].end()]
+                                    )
+                                ]
+                            )
+                        ),
                     }
                 )
             )
-    return total, schedules
+    combined: list[dict[str, Any]] = []
+    for row in schedules:
+        previous = combined[-1] if combined else None
+        # A month split across pages repeats its monthly total. Merge only
+        # disjoint, locally paired policy rows on different source pages.
+        can_continue = (
+            previous is not None
+            and previous["month"] == row["month"]
+            and previous["amount"] == row["amount"]
+            and previous["line_items_complete"]
+            and row["line_items_complete"]
+            and set(previous["source_pages"]).isdisjoint(row["source_pages"])
+            and set(previous["policy_numbers"]).isdisjoint(row["policy_numbers"])
+            and bool(previous["policy_numbers"])
+            and bool(row["policy_numbers"])
+        )
+        if can_continue:
+            merged = {
+                **previous,
+                "policy_numbers": previous["policy_numbers"] + row["policy_numbers"],
+                "line_items": previous["line_items"] + row["line_items"],
+                "source_pages": sorted(set(previous["source_pages"] + row["source_pages"])),
+                "continuation_merged": True,
+            }
+            combined[-1] = normalize_schedule(merged)
+        else:
+            combined.append(row)
+    return total, combined
 
 
 def _parse_annual_premiums(pages: list[str]) -> tuple[float, float, list[dict[str, Any]]]:
@@ -406,14 +495,62 @@ def parse_pdf(path: Path, password: str, source_file_id: str = "source-1") -> Pa
     pages = _extract_pages(path, password, reader)
     summary, overview_page = _parse_summary(pages)
     policies, issues = _parse_policies(pages)
+    for page_number in pages.unverified_ocr_pages:
+        issues.append(
+            {
+                "code": "OCR_PAGE_UNVERIFIED",
+                "severity": "important",
+                "message": (
+                    f"第 {page_number} 页为图片且未能识别，请打开原文核对其是否包含保单资料。"
+                ),
+                "source_file_id": source_file_id,
+                "source_pages": [page_number],
+            }
+        )
+    document = {
+        "source_file_id": source_file_id,
+        "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+        "page_count": len(pages),
+        "report_date": summary.get("report_date"),
+    }
+    summary["source_documents"] = [document]
+    with fitz.open(path) as original:
+        if original.needs_pass:
+            original.authenticate(password)
+        for policy in policies:
+            policy["source_file_id"] = source_file_id
+            evidence = {}
+            for key in (
+                "product_name",
+                "applicant",
+                "insured",
+                "effective_date",
+                "expiry_date",
+                "payment_period",
+                "payment_frequency",
+                "total_paid",
+                "cash_value",
+            ):
+                value = policy.get(key)
+                if value is None:
+                    continue
+                page_number = policy["source_pages"][0]
+                ref = _evidence(source_file_id, page_number, key, str(value))
+                boxes = original[page_number - 1].search_for(str(value))
+                if len(boxes) == 1:
+                    ref["bbox"] = list(boxes[0])
+                evidence[key] = [ref]
+            policy["field_evidence"] = evidence
     summary["coverage"] = _parse_coverage(pages)
     reported_next_year_premium, schedules = _parse_schedules(pages)
     policies_by_number = {item["policy_number"]: item for item in policies}
     for schedule in schedules:
+        schedule["source_file_id"] = source_file_id
         for line_item in schedule.get("line_items") or []:
             policy = policies_by_number.get(line_item.get("policy_number")) or {}
             line_item["insurer"] = policy.get("insurer")
             line_item["product_name"] = policy.get("product_name")
+            line_item["source_file_id"] = source_file_id
     reconciliation = build_reconciliation(reported_next_year_premium, schedules)
     summary["reported_next_year_premium"] = reconciliation["reported_total"]
     summary["calculated_next_year_premium"] = reconciliation["schedule_total"]
@@ -427,7 +564,23 @@ def parse_pdf(path: Path, password: str, source_file_id: str = "source-1") -> Pa
     summary["evidence"] = [
         _evidence(source_file_id, overview_page, "保单概览", pages[overview_page - 1])
     ]
-    if summary["policy_count"] != len(policies):
+    summary["source_snapshot"] = {
+        "summary": {key: value for key, value in summary.items() if key != "source_snapshot"},
+        "policies": [dict(item) for item in policies],
+        "schedules": [dict(item) for item in schedules],
+        "parser_version": PARSER_VERSION,
+    }
+    if summary["policy_count"] is None:
+        issues.append(
+            {
+                "code": "POLICY_COUNT_UNVERIFIED",
+                "severity": "important",
+                "message": "概览保单件数未识别，无法核实明细是否读全；发布前必须人工确认。",
+                "source_file_id": source_file_id,
+                "source_pages": [overview_page],
+            }
+        )
+    elif summary["policy_count"] != len(policies):
         issues.append(
             {
                 "code": "POLICY_COUNT_MISMATCH",
@@ -509,9 +662,18 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
                     else existing
                 )
                 selected = dict(selected)
-                selected["source_pages"] = sorted(
-                    set(existing.get("source_pages", [])) | set(policy.get("source_pages", []))
-                )
+                if existing.get("source_file_id") == policy.get("source_file_id"):
+                    selected["source_pages"] = sorted(
+                        set(existing.get("source_pages", [])) | set(policy.get("source_pages", []))
+                    )
+                else:
+                    selected["source_variants"] = [
+                        {
+                            "source_file_id": item.get("source_file_id"),
+                            "source_pages": item.get("source_pages", []),
+                        }
+                        for item in (existing, policy)
+                    ]
                 policies[policy_number] = selected
             else:
                 policies[policy_number] = dict(policy)
@@ -521,9 +683,9 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
             if not existing_schedule:
                 schedules[month] = dict(schedule)
                 continue
-            same_amount = abs(
-                float(existing_schedule.get("amount") or 0) - float(schedule.get("amount") or 0)
-            ) <= 0.01
+            existing_amount = parse_money(existing_schedule.get("amount"))
+            incoming_amount = parse_money(schedule.get("amount"))
+            same_amount = existing_amount is not None and existing_amount == incoming_amount
             if same_amount:
                 existing_schedule["policy_numbers"] = sorted(
                     set(existing_schedule.get("policy_numbers", []))
@@ -542,38 +704,36 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
     summary = dict(reports[0].summary)
     merged_policies = list(policies.values())
     summary["policy_count"] = len(merged_policies)
-    summary["total_paid"] = round(
-        sum(float(item.get("total_paid") or 0) for item in merged_policies), 2
-    )
-    summary["cash_value"] = round(
-        sum(float(item.get("cash_value") or 0) for item in merged_policies), 2
-    )
-    summary["account_value"] = round(
-        sum(float(item.get("account_value") or 0) for item in merged_policies), 2
-    )
+    for key in ("total_paid", "cash_value", "account_value"):
+        summary[key] = sum_money([item.get(key) for item in merged_policies])
+    summary["source_documents"] = [
+        item for report in reports for item in report.summary.get("source_documents", [])
+    ]
+    summary["source_snapshot"] = {
+        "reports": [report.summary.get("source_snapshot", {}) for report in reports],
+        "parser_version": PARSER_VERSION,
+    }
     # Exact duplicate reports are already de-duplicated at policy/schedule level,
     # so their overview premium must not be counted twice either. Distinct source
     # reports keep distinct signatures and remain additive (with conflicts exposed).
-    reported_by_source: dict[tuple, float] = {}
+    reported_by_source: dict[tuple, float | None] = {}
     for report in reports:
         signature = (
             tuple(sorted(item.get("policy_number") or "" for item in report.policies)),
             tuple(
                 sorted(
-                    (item.get("month") or "", round(float(item.get("amount") or 0), 2))
+                    (item.get("month") or "", str(parse_money(item.get("amount"))))
                     for item in report.schedules
                 )
             ),
         )
         reported_by_source.setdefault(
             signature,
-            float(
-                report.summary.get("reported_next_year_premium")
-                or report.summary.get("next_year_premium")
-                or 0
+            report.summary.get(
+                "reported_next_year_premium", report.summary.get("next_year_premium")
             ),
         )
-    reported_total = round(sum(reported_by_source.values()), 2)
+    reported_total = sum_money(reported_by_source.values())
     merged_schedules = [normalize_schedule(item) for item in schedules.values()]
     reconciliation = build_reconciliation(reported_total, merged_schedules)
     summary["reported_next_year_premium"] = reconciliation["reported_total"]
@@ -586,8 +746,16 @@ def merge_reports(reports: list[ParsedReport]) -> ParsedReport:
             "code": "MULTI_SOURCE_MERGED",
             "severity": "info",
             "message": (
-                f"已合并 {len(reports)} 份同一客户报告；保单按保单号去重，汇总金额已重新勾稽。"
+                f"已暂存合并 {len(reports)} 份同名报告；保单按遮挡号码去重，仍须核实客户归属。"
             ),
+        }
+    )
+    issues.append(
+        {
+            "code": "MULTI_SOURCE_IDENTITY_UNVERIFIED",
+            "severity": "important",
+            "message": "姓名相同不等于客户身份相同。请核实每份报告归属及遮挡保单号，"
+            "确认没有将同名客户或不同保单错误合并后再发布。",
         }
     )
     return ParsedReport(

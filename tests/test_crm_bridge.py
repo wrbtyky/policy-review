@@ -11,12 +11,19 @@ from app.crm_bridge import (
     CustomerIdentityConflict,
     FileCustomerStore,
     NowledgeMemoryClient,
+    _money,
     create_app,
 )
 from fastapi.testclient import TestClient
 
 TOKEN = "t" * 40
 SNAPSHOT = "snapshot-2026-07-14-001"
+
+
+def test_bridge_money_distinguishes_unknown_from_zero():
+    assert _money(None) == "待核实"
+    assert _money(0) == "¥0.00"
+    assert _money(12.34) == "¥12.34"
 
 
 def _payload() -> dict:

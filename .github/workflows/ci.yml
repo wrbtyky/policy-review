@@ -28,11 +28,13 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends fonts-noto-cjk fonts-wqy-zenhei
-      - run: uv run ruff check apps tests migrations scripts
+      - run: uv run ruff check .
       - run: uv run pytest
       - run: uv run python scripts/scan_tracked_secrets.py
       - name: Validate operations shell scripts
-        run: bash -n ops/backup/policy-review-backup ops/deploy/policy-review-deploy
+        run: >-
+          bash -n ops/backup/policy-review-backup ops/backup/policy-review-restore-check
+          ops/backup/verify_dump.sh ops/backup/install-backup.sh ops/deploy/policy-review-deploy
 
   frontend:
     runs-on: ubuntu-latest

@@ -28,6 +28,18 @@ def test_application_meta_is_public_and_no_store() -> None:
     assert response.headers["cache-control"] == "no-store, private"
 
 
+@pytest.mark.parametrize("consent", ["", "privacy-v2", "privacy-v3"])
+def test_upload_rejects_missing_or_outdated_retention_notice(consent) -> None:
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/v1/review-jobs",
+            headers={"X-Policy-Review-Consent": consent},
+            files={"files": ("synthetic.pdf", b"%PDF-1.7 synthetic", "application/pdf")},
+        )
+    assert response.status_code == 428
+    assert response.headers["cache-control"] == "no-store, private"
+
+
 def test_schema_v2_confirmation_requires_premium_basis() -> None:
     with TestClient(app) as client:
         with SessionLocal() as db:
@@ -38,19 +50,19 @@ def test_schema_v2_confirmation_requires_premium_basis() -> None:
                 customer_id=customer.id,
                 schema_version=2,
                 summary_json={
-                    "next_year_premium": 53304.30,
-                    "reported_next_year_premium": 53304.30,
+                    "next_year_premium": 1500.00,
+                    "reported_next_year_premium": 1500.00,
                     "premium_reconciliation": {
-                        "reported_total": 53304.30,
-                        "schedule_total": 51504.30,
-                        "difference": 1800.00,
+                        "reported_total": 1500.00,
+                        "schedule_total": 1200.00,
+                        "difference": 300.00,
                         "status": "source_inconsistent",
                         "selected_basis": None,
                         "requires_confirmation": True,
                     },
                 },
                 policies_json=[],
-                schedules_json=[{"month": "2026年7月", "amount": 51504.30}],
+                schedules_json=[{"month": "2026年7月", "amount": 1200.00}],
                 issues_json=[],
             )
             db.add(review)
@@ -109,7 +121,7 @@ def test_upload_unlock_review_and_confirm() -> None:
         with SAMPLE_PATH.open("rb") as source:
             upload = client.post(
                 "/api/v1/review-jobs",
-                headers={"X-Policy-Review-Consent": "privacy-v2"},
+                headers={"X-Policy-Review-Consent": "privacy-v4"},
                 files=[("files", ("sample.pdf", source, "application/pdf"))],
             )
         assert upload.status_code == 200, upload.text
@@ -129,7 +141,7 @@ def test_upload_unlock_review_and_confirm() -> None:
         review = review_response.json()
         assert review["summary"]["policy_count"] > 0
         assert len(review["policies"]) == review["summary"]["policy_count"]
-        assert review["view"]["insights"]["version"] == "deterministic-v1"
+        assert review["view"]["insights"]["version"] == "deterministic-v2"
         assert len(review["view"]["insights"]["checklist"]) == 10
 
         patched = client.patch(

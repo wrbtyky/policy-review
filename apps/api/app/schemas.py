@@ -3,7 +3,9 @@ from __future__ import annotations
 from datetime import date, datetime
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from .money import money
 
 
 class EvidenceRef(BaseModel):
@@ -27,22 +29,48 @@ class ReviewSummary(BaseModel):
 
     customer_name: str = "待确认客户"
     report_date: str | None = None
-    policy_count: int = 0
-    applicant_only: int = 0
-    insured_only: int = 0
-    applicant_and_insured: int = 0
-    total_paid: float = 0
-    cash_value: float = 0
-    account_value: float = 0
-    dividends: float = 0
-    next_year_premium: float = 0
-    reported_next_year_premium: float = 0
-    calculated_next_year_premium: float = 0
+    policy_count: int | None = Field(default=None, ge=0, strict=True)
+    applicant_only: int | None = Field(default=None, ge=0, strict=True)
+    insured_only: int | None = Field(default=None, ge=0, strict=True)
+    applicant_and_insured: int | None = Field(default=None, ge=0, strict=True)
+    total_paid: float | None = None
+    cash_value: float | None = None
+    account_value: float | None = None
+    dividends: float | None = None
+    next_year_premium: float | None = None
+    reported_next_year_premium: float | None = None
+    calculated_next_year_premium: float | None = None
     premium_reconciliation: dict[str, Any] = Field(default_factory=dict)
-    future_ten_year_premium: float = 0
-    future_total_premium: float = 0
+    future_ten_year_premium: float | None = None
+    future_total_premium: float | None = None
     annual_premiums: list[dict[str, Any]] = Field(default_factory=list)
     coverage: dict[str, Any] = Field(default_factory=dict)
+    household_members: list[str] = Field(default_factory=list, max_length=20)
+    family_roster_confirmed: bool = False
+
+    @field_validator("household_members")
+    @classmethod
+    def validate_household(cls, members):
+        clean = list(dict.fromkeys(member.strip() for member in members if member.strip()))
+        if any(len(member) > 40 for member in clean):
+            raise ValueError("家庭成员称谓不超过 40 字")
+        return clean
+
+    @field_validator(
+        "total_paid",
+        "cash_value",
+        "account_value",
+        "dividends",
+        "next_year_premium",
+        "reported_next_year_premium",
+        "calculated_next_year_premium",
+        "future_ten_year_premium",
+        "future_total_premium",
+        mode="before",
+    )
+    @classmethod
+    def validate_money(cls, value):
+        return money(value)
 
 
 class PolicyRecord(BaseModel):
@@ -60,14 +88,19 @@ class PolicyRecord(BaseModel):
     payment_frequency: str | None = None
     payment_period: str | None = None
     coverage_details: str | None = Field(default=None, max_length=4000)
-    total_paid: float = 0
-    cash_value: float = 0
-    account_value: float = 0
+    total_paid: float | None = None
+    cash_value: float | None = None
+    account_value: float | None = None
     beneficiary_type: Literal["法定", "指定"] | None = None
     riders: list[dict[str, Any]] = Field(default_factory=list)
     source_pages: list[int] = Field(default_factory=list)
     confidence: float = 0.9
     review_state: Literal["auto", "needs_review", "confirmed", "edited"] = "auto"
+
+    @field_validator("total_paid", "cash_value", "account_value", mode="before")
+    @classmethod
+    def validate_money(cls, value):
+        return money(value)
 
 
 class ReviewJobCreated(BaseModel):
@@ -133,7 +166,7 @@ class PremiumLineItem(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     policy_number: str = Field(default="", max_length=64)
-    amount: float = Field(ge=0)
+    amount: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     insurer: str | None = Field(default=None, max_length=200)
     product_name: str | None = Field(default=None, max_length=500)
     source_page: int | None = Field(default=None, ge=1)
@@ -144,12 +177,12 @@ class ReviewSchedule(BaseModel):
     model_config = ConfigDict(extra="allow")
 
     month: str = Field(min_length=1, max_length=32)
-    amount: float = Field(ge=0)
+    amount: float | None = Field(default=None, ge=0, allow_inf_nan=False)
     policy_numbers: list[str] = Field(default_factory=list)
     line_items: list[PremiumLineItem] = Field(default_factory=list)
     line_items_complete: bool = False
-    calculated_amount: float = Field(default=0, ge=0)
-    difference: float = 0
+    calculated_amount: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+    difference: float | None = Field(default=None, allow_inf_nan=False)
     source_pages: list[int] = Field(default_factory=list)
     review_state: Literal["auto", "edited"] = "auto"
 
