@@ -107,6 +107,7 @@ export default function App() {
   const [passwordForm, setPasswordForm] = useState({current: "", next: ""});
   const [showAccountSettings, setShowAccountSettings] = useState(false);
   const [showDraftPreview, setShowDraftPreview] = useState(false);
+  const [activeTab, setActiveTab] = useState<"overview" | "insights" | "cashflow" | "policies" | "service" | "all">("overview");
   const [adminAccounts, setAdminAccounts] = useState<AdminAccount[]>([]);
   const [adminInvitations, setAdminInvitations] = useState<AccountInvitation[]>([]);
   const [connectorOptions, setConnectorOptions] = useState<Array<{key: string; kind: string}>>([]);
@@ -839,10 +840,16 @@ export default function App() {
             <button type="button" onClick={() => setShowDraftPreview((open) => !open)}>{showDraftPreview ? "收起报告预览" : "展开完整报告预览"}</button>
           </div>}
           {(active.status === "confirmed" || showDraftPreview) && <>
-          <nav className="report-tabs" aria-label="保单检视视角">
-            <a href="#portfolio-view">保单结构</a><a href="#family-view">家庭成员</a><a href="#analysis-view">自动解读</a><a href="#payment-view">缴费计划</a><a href="#policy-list-view">保单清单</a>
+          <nav className="report-tabs" role="tablist" aria-label="保单检视视角">
+            <button type="button" role="tab" aria-selected={activeTab === "overview"} className={activeTab === "overview" ? "active" : ""} onClick={() => setActiveTab("overview")}>全景总览</button>
+            <button type="button" role="tab" aria-selected={activeTab === "insights"} className={activeTab === "insights" ? "active" : ""} onClick={() => setActiveTab("insights")}>保障解读与利率说明</button>
+            <button type="button" role="tab" aria-selected={activeTab === "cashflow"} className={activeTab === "cashflow" ? "active" : ""} onClick={() => setActiveTab("cashflow")}>缴费与现金流</button>
+            <button type="button" role="tab" aria-selected={activeTab === "policies"} className={activeTab === "policies" ? "active" : ""} onClick={() => setActiveTab("policies")}>保单明细 ({active.policies.length})</button>
+            <button type="button" role="tab" aria-selected={activeTab === "service"} className={activeTab === "service" ? "active" : ""} onClick={() => setActiveTab("service")}>长期服务闭环</button>
+            <button type="button" role="tab" aria-selected={activeTab === "all"} className={activeTab === "all" ? "active" : ""} onClick={() => setActiveTab("all")}>全部展开</button>
           </nav>
 
+          {(activeTab === "overview" || activeTab === "all") && <>
           <section className="panorama-section" id="portfolio-view">
             <div className="panorama-title"><div><span>01</span><h3>保单结构总览</h3></div><p>按主险名称与类别进行确定性归类，仅表示存在相关保单，不代表保障额度充足。</p></div>
             <div className="category-grid">{reportView.categories.map((category) => <div className="category-card" style={{"--category-color": category.color} as CSSProperties} key={category.key}><b>{category.label}</b><small>{category.description}</small><strong>{category.count} 张</strong><span>涉及 {category.memberCount} 位家庭成员</span></div>)}</div>
@@ -857,8 +864,9 @@ export default function App() {
             <div className="matrix-legend"><span className="confirmed">明确金额</span><span className="present">有保单，保额待确认</span><span className="reported_zero">原报告记为 0，待核实</span><span className="not_seen">— 本次资料未见</span></div>
             <div className="data-table-wrap"><table className="matrix-table"><thead><tr><th>家庭成员</th>{reportView.matrixCategoryKeys.map((key) => <th key={key}>{reportView.matrixCategoryLabels[key]}</th>)}</tr></thead><tbody>{reportView.members.map((member) => <tr key={member.name}><th>{member.name}<small>{member.policyCount} 张</small></th>{reportView.matrixCategoryKeys.map((key) => <td key={key} className={member.coverage[key].status}>{member.coverage[key].status === "not_seen" ? "—" : member.coverage[key].label}</td>)}</tr>)}</tbody></table></div>
           </section>
+          </>}
 
-          <section className="panorama-section" id="analysis-view">
+          {(activeTab === "insights" || activeTab === "all") && <section className="panorama-section" id="analysis-view">
             <div className="panorama-title"><div><span>03</span><h3>家庭保障自动解读</h3></div><p>{reportView.insights.method}。结论均来自已识别字段，并保留“待确认”状态。</p></div>
             <p className="assessment-boundary">{reportView.insights.assessment?.label || "资料不足，尚不能判断保障是否充足"} · 资料时点：{active.summary.report_date || "待确认"}。下列内容是识别事实与待核实事项，不是购买建议。</p>
             {reportView.insights.primaryConcern && <div className={`primary-concern priority-${reportView.insights.primaryConcern.priority.toLowerCase()}`}><span>{reportView.insights.primaryConcern.priorityLabel || "先核对"}</span><b>{reportView.insights.primaryConcern.member}</b><p>{reportView.insights.primaryConcern.text}</p></div>}
@@ -870,22 +878,23 @@ export default function App() {
             <div className="attention-grid">{reportView.insights.memberAttention.map((member) => <div className="attention-card" key={member.name}><div><b>{member.name}</b><span>{member.relation}</span></div>{member.items.map((item) => <p key={`${item.priority}-${item.text}`}><em className={item.priority.toLowerCase()}>{item.priorityLabel || "再确认"}</em>{item.text}</p>)}</div>)}</div>
             <p className="analysis-disclaimer">{reportView.insights.disclaimer}</p>
             <div className="rate-context"><div className="rate-context-head"><span>长期规划知识</span><h4>{reportView.rateContext.title}</h4><p>{reportView.rateContext.subtitle}</p></div><div className="account-grid">{reportView.rateContext.accounts.map((item, index) => <div key={item.key}><span>账户 {index + 1}</span><b>{item.label}</b><p>{item.purpose}</p><small>{item.boundary}</small></div>)}</div><ul>{reportView.rateContext.observations.map((item) => <li key={item}>{item}</li>)}</ul><p className="rate-disclaimer">{reportView.rateContext.disclaimer}</p></div>
-            {aiAnalysis?.approved && <div className="approved-ai"><div><span>已由保险顾问人工确认</span><h4>AI 深度解读</h4><p>{aiAnalysis.draft.summary}</p></div><div className="approved-ai-claims">{aiAnalysis.draft.claims.map((claim, index) => <article key={`${claim.title}-${index}`}><span>{({info: "提示", attention: "需关注", important: "重要"} as const)[claim.severity]}</span><b>{claim.title}</b><p>{claim.content}</p>{claim.uncertainty && <em>待确认：{claim.uncertainty}</em>}</article>)}</div><p className="analysis-disclaimer">{aiAnalysis.draft.disclaimer}</p></div>}
-          </section>
+            {aiAnalysis?.approved && <div className="approved-ai"><div><span>已由保险顾问人工确认</span><h4>AI 补充解读</h4><p>{aiAnalysis.draft.summary}</p></div><div className="approved-ai-claims">{aiAnalysis.draft.claims.map((claim, index) => <article key={`${claim.title}-${index}`}><span>{({info: "提示", attention: "需关注", important: "重要"} as const)[claim.severity]}</span><b>{claim.title}</b><p>{claim.content}</p>{claim.uncertainty && <em>待确认：{claim.uncertainty}</em>}</article>)}</div><p className="analysis-disclaimer">{aiAnalysis.draft.disclaimer}</p></div>}
+          </section>}
 
-          {active.status === "confirmed" && active.schedules.length > 0 && <section className="panorama-section" id="payment-view">
+          {(activeTab === "cashflow" || activeTab === "all") && active.status === "confirmed" && <section className="panorama-section" id="payment-view">
             <div className="panorama-title"><div><span>04</span><h3>未来缴费与家庭现金流</h3></div><p>同时展示未来一年和未来十年待交费，是否形成压力仍需结合家庭收入与负债。</p></div>
             <div className="cashflow-metrics"><div><span>未来一年待交</span><b>{money(active.summary.next_year_premium)}</b></div><div><span>未来十年待交</span><b>{money(active.summary.future_ten_year_premium)}</b></div><div><span>未来全部待交</span><b>{money(active.summary.future_total_premium)}</b></div></div>
-            <PremiumReconciliationEditor review={active} saving={premiumSaving} onSave={savePremiumReconciliation} onInspectSource={setSourceTarget} />
+            {active.schedules.length > 0 ? <PremiumReconciliationEditor review={active} saving={premiumSaving} onSave={savePremiumReconciliation} onInspectSource={setSourceTarget} /> : <p className="muted">本次资料暂无月度缴费明细。</p>}
             {reportView.annualRows.length > 0 && <><div className="subsection-title"><h4>未来十年年度待交</h4><span>数据来自原报告“未来年度交费明细”</span></div><div className="annual-bars">{reportView.annualRows.map((item) => { const max = Math.max(...reportView.annualRows.map((row) => Number(row.amount) || 0), 1); return <div key={item.year}><span>{item.year}</span><i><u style={{width: `${Math.max(3, Number(item.amount) / max * 100)}%`}} /></i><b>{money(item.amount)}</b></div>; })}</div></>}
           </section>}
 
-          <section className="panorama-section" id="policy-list-view">
+          {(activeTab === "policies" || activeTab === "all") && <section className="panorama-section" id="policy-list-view">
             <div className="panorama-title"><div><span>05</span><h3>分类保单明细表</h3></div><p>按险种快速查找每一张保单。</p></div>
             {reportView.categories.map((category) => <details className="policy-group" open key={category.key} style={{"--category-color": category.color} as CSSProperties}><summary>{category.label}（共 {category.count} 张）<span>{category.description}</span></summary><div className="data-table-wrap"><table className="policy-table"><thead><tr><th>被保人</th><th>投保人</th><th>保单号</th><th>保单名称</th><th>保险公司</th><th>生效日期</th><th>满期日期</th><th>交费频率</th><th>交费期间</th><th>累计已交</th><th>现金价值</th></tr></thead><tbody>{category.policies.map((policy) => <tr key={policy.policy_number}><td>{policy.insured || "待确认"}</td><td>{policy.applicant || "待确认"}</td><td><code>{policy.policy_number}</code></td><td>{policy.product_name || "产品名称待确认"}</td><td>{policy.insurer || "待确认"}</td><td>{policy.effective_date || "待确认"}</td><td>{policy.expiry_date || "待确认"}</td><td>{policy.payment_frequency || "待确认"}</td><td>{policy.payment_period || "待确认"}</td><td className="number-cell">{money(policy.total_paid)}</td><td className="number-cell">{money(policy.cash_value)}</td></tr>)}</tbody></table></div></details>)}
-          </section>
+          </section>}
+
+          {(activeTab === "service" || activeTab === "all") && <ServiceLoopPanel review={active} onMessage={setMessage} />}
           </>}
-          <ServiceLoopPanel review={active} onMessage={setMessage} />
           {isAdmin && <section className="ai-workbench">
             <div className="workbench-heading"><span>可选增值 · 授权后使用</span><h3>AI 补充解读</h3><p>只把已审核的去标识化结构化数据发送到 Hermes；原 PDF、PDF 密码和页面图片不会发送。</p></div>
             {!aiStatus?.configured && <div className="feature-notice"><b>AI 服务尚未连接</b><p>基础解析、校验和导出不受影响。服务器配置 Hermes 模型网关后即可启用授权。</p></div>}

@@ -75,9 +75,9 @@ def _confirmed_review() -> Review:
 def test_design_tokens_unified_and_wcag_aa_category_contrast() -> None:
     tokens = load_design_tokens()
     assert BRAND_FULL_NAME == "衡见 · 独立保单检视"
-    assert COLORS["ink"] == "#1F3553"
-    assert COLORS["brass"] == "#B08A3E"
-    assert tokens["colors"]["paper"] == "#F6F4EF"
+    assert COLORS["ink"] == "#0F1F38"
+    assert COLORS["brass"] == "#9A7438"
+    assert tokens["colors"]["paper"] == "#F7F5F0"
 
     # Relative luminance vs white (#FFFFFF) must be >= 4.5 for white text on category headers
     def rel_lum(hex_color: str) -> float:
