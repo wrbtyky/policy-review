@@ -2,6 +2,10 @@
 
 历史热修与早期版本记录已归档至 `docs/history/`。当前运行状态与验收门禁以 [IMPLEMENTATION_STATUS.md](IMPLEMENTATION_STATUS.md) 为准。
 
+## v1.0.1 — 依赖安全修复与多架构前端构建加速
+- **供应链安全修复**：升级 Python 依赖（`certifi` 2026.11.20、`cryptography` 51.0.1、`Pillow` 13.0.0、`pypdf` 6.21.4）与前端依赖（`vite` 8.4.3、`vitest` 4.1.12、`@vitejs/plugin-react` 6.3.1 及传递依赖），清零 Trivy 高危/严重漏洞。
+- **多架构 Release 加速**：`apps/web/Dockerfile` 构建阶段切换为 `--platform=$BUILDPLATFORM` 原生编译静态资源，避免 `linux/arm64` QEMU 模拟编译卡死。
+
 ## v1.0.0 — 长期服务闭环与条款核对工作台
 - **关键时点追踪闭环**（`deadlines.py` + `policy_deadlines`）：确定性提取续保/满期、月度应交、60 天宽限期与团险到期提醒；严格执行 `待提醒 → 已通知 → 客户已确认 → 已办妥` 闭环，标记“已办妥”必须填写办理凭证（落实“已通知不等于已办妥”）。
 - **家庭档案增量对比**（`review_diff.py`）：同一客户多次检视自动对比新增、未见及字段变动保单与核心金额差值。
