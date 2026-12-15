@@ -1,0 +1,8 @@
+// Tracked default build configuration (depersonalized).
+// Copy Config.xcconfig.example to Config.local.xcconfig (gitignored) to override
+// with your real production domain and Apple Developer Bundle ID.
+
+HJ_API_BASE_URL = https:/$()/review.example.com
+PRODUCT_BUNDLE_IDENTIFIER = com.example.policyreview
+
+#include? "Config.local.xcconfig"

@@ -22,6 +22,8 @@ from .models import UserAccount
 from .schemas import LoginRequest
 
 COOKIE_NAME = "policy_review_session"
+COOKIE_TTL_SECONDS = 12 * 60 * 60
+MOBILE_TOKEN_TTL_SECONDS = 7 * 24 * 60 * 60
 LEGACY_ADMIN_ID = "00000000-0000-4000-8000-000000000001"
 PASSWORD_HASHER = PasswordHasher()
 MIGRATED_ADMIN_PASSWORD_PLACEHOLDER = "pending-api-bootstrap"
@@ -122,26 +124,54 @@ def principal_for(account: UserAccount) -> Principal:
     )
 
 
-def issue_session(account: UserAccount, response: Response, settings: Settings) -> None:
+def extract_bearer_token(request: Request) -> str | None:
+    auth_header = request.headers.get("authorization") or ""
+    scheme, _, credentials = auth_header.partition(" ")
+    if scheme.lower() != "bearer":
+        return None
+    token = credentials.strip()
+    return token or None
+
+
+def create_session_token(
+    account: UserAccount,
+    settings: Settings,
+    *,
+    ttl_seconds: int = COOKIE_TTL_SECONDS,
+) -> tuple[str, datetime]:
+    exp_ts = int(time.time()) + ttl_seconds
     token = _sign(
         {
             "uid": account.id,
             "sub": account.username,
             "role": account.role,
             "sv": account.session_version,
-            "exp": int(time.time()) + 12 * 60 * 60,
+            "exp": exp_ts,
         },
         settings.session_secret,
     )
+    return token, datetime.fromtimestamp(exp_ts, tz=UTC)
+
+
+def issue_session(
+    account: UserAccount,
+    response: Response,
+    settings: Settings,
+    *,
+    return_token: bool = False,
+) -> tuple[str, datetime]:
+    ttl = MOBILE_TOKEN_TTL_SECONDS if return_token else COOKIE_TTL_SECONDS
+    token, expires_at = create_session_token(account, settings, ttl_seconds=ttl)
     response.set_cookie(
         COOKIE_NAME,
         token,
         httponly=True,
         secure=settings.env == "production",
         samesite="strict",
-        max_age=12 * 60 * 60,
+        max_age=ttl,
         path="/",
     )
+    return token, expires_at
 
 
 def login(
@@ -199,9 +229,10 @@ def require_principal(
 ) -> Principal:
     if settings.auth_disabled:
         return principal_for(ensure_admin_account(db, settings))
-    if request.url.path.endswith(("/auth/login", "/auth/register")):
+    if request.url.path.endswith(("/auth/login", "/auth/register", "/auth/signup")):
         return Principal("anonymous", "anonymous", "未登录", "anonymous")
-    payload = _verify(token or "", settings.session_secret)
+    effective_token = extract_bearer_token(request) or token
+    payload = _verify(effective_token or "", settings.session_secret)
     if not payload:
         raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="请先登录")
     account_id = str(payload.get("uid") or "")

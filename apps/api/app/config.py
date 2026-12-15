@@ -113,6 +113,7 @@ class Settings:
     max_pdf_pages: int = 200
     ocr_page_timeout_seconds: int = 30
     max_parse_concurrency: int = 2
+    allow_self_registration: bool = False
 
     @property
     def ai_enabled(self) -> bool:
@@ -326,6 +327,7 @@ def get_settings() -> Settings:
         max_pdf_pages=int(os.getenv("APP_MAX_PDF_PAGES", "200")),
         ocr_page_timeout_seconds=int(os.getenv("APP_OCR_PAGE_TIMEOUT_SECONDS", "30")),
         max_parse_concurrency=int(os.getenv("APP_MAX_PARSE_CONCURRENCY", "2")),
+        allow_self_registration=_bool("APP_ALLOW_SELF_REGISTRATION", False),
     )
     settings.validate_connector_isolation()
     return settings

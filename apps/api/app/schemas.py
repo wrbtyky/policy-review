@@ -273,6 +273,7 @@ class LoginRequest(BaseModel):
     username: str = Field(min_length=3, max_length=40)
     password: str = Field(min_length=1, max_length=256)
     totp: str | None = None
+    return_token: bool = False
 
 
 class RegistrationRequest(BaseModel):
@@ -284,6 +285,19 @@ class RegistrationRequest(BaseModel):
     )
     display_name: str = Field(min_length=1, max_length=120)
     password: str = Field(min_length=12, max_length=128)
+    return_token: bool = False
+
+
+class SelfSignupRequest(BaseModel):
+    username: str = Field(
+        min_length=3,
+        max_length=40,
+        pattern=r"^[A-Za-z0-9_.-]+$",
+    )
+    display_name: str = Field(min_length=1, max_length=120)
+    password: str = Field(min_length=12, max_length=128)
+    agreed_to_terms: Literal[True]
+    return_token: bool = True
 
 
 class InvitationCreate(BaseModel):

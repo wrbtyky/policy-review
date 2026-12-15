@@ -19,6 +19,10 @@ release/
 apps/web/node_modules/
 apps/web/dist/
 apps/web/tsconfig.tsbuildinfo
+apps/ios/**/.build/
+apps/ios/**/.swiftpm/
+apps/ios/**/xcuserdata/
+apps/ios/Config.local.xcconfig
 *.log
 *.db
 *.sqlite*

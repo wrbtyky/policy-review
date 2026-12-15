@@ -45,6 +45,7 @@ from .auth import (
     AuthActor,
     AuthPrincipal,
     ensure_admin_account,
+    extract_bearer_token,
     hash_password,
     issue_session,
     login,
@@ -106,6 +107,7 @@ from .schemas import (
     ReviewJobResponse,
     ReviewPatch,
     ReviewResponse,
+    SelfSignupRequest,
     UnlockRequest,
 )
 from .services import (
@@ -124,6 +126,9 @@ LOGIN_WINDOW_SECONDS = 10 * 60
 LOGIN_MAX_FAILURES = 5
 LOGIN_ACCOUNT_MAX_FAILURES = 10
 LOGIN_MAX_TRACKED_CLIENTS = 10_000
+SIGNUP_WINDOW_SECONDS = 60 * 60
+SIGNUP_MAX_PER_IP = 5
+RESERVED_USERNAMES = frozenset({"admin", "administrator", "root", "system", "support", "anonymous"})
 _login_failures: dict[str, list[float]] = defaultdict(list)
 _login_failure_lock = Lock()
 LOGGER = logging.getLogger("policy-review-api")
@@ -327,7 +332,8 @@ def auth_status(
     principal = None
     if not authenticated:
         try:
-            principal = require_principal(request, request.cookies.get(COOKIE_NAME), config, db)
+            auth_token = extract_bearer_token(request) or request.cookies.get(COOKIE_NAME)
+            principal = require_principal(request, auth_token, config, db)
             authenticated = True
         except HTTPException:
             authenticated = False
@@ -336,6 +342,7 @@ def auth_status(
     return {
         "authDisabled": config.auth_disabled,
         "totpRequired": bool(config.totp_secret),
+        "selfRegistrationEnabled": config.allow_self_registration,
         "authenticated": authenticated,
         "account": (
             _account_payload(db.get(UserAccount, principal.account_id), config)
@@ -402,7 +409,13 @@ def auth_login(
         db.commit()
     account = db.get(UserAccount, principal.account_id)
     assert account is not None
-    return {"ok": True, "account": _account_payload(account, config)}
+    result: dict = {"ok": True, "account": _account_payload(account, config)}
+    if payload.return_token:
+        token, expires_at = issue_session(account, response, config, return_token=True)
+        result["accessToken"] = token
+        result["tokenType"] = "Bearer"
+        result["expiresAt"] = expires_at.isoformat()
+    return result
 
 
 def _code_hash(value: str) -> str:
@@ -489,8 +502,10 @@ def auth_register(
     )
     db.commit()
     db.refresh(account)
-    issue_session(account, response, config)
-    return {
+    token, expires_at = issue_session(
+        account, response, config, return_token=payload.return_token
+    )
+    result: dict = {
         "ok": True,
         "account": _account_payload(account, config),
         # Shown once to the tester. Only its hash is retained; administrators
@@ -498,6 +513,92 @@ def auth_register(
         # to impersonate the account.
         "recoveryKey": recovery_key,
     }
+    if payload.return_token:
+        result["accessToken"] = token
+        result["tokenType"] = "Bearer"
+        result["expiresAt"] = expires_at.isoformat()
+    return result
+
+
+@app.post("/api/v1/auth/signup", status_code=201)
+def auth_signup(
+    payload: SelfSignupRequest,
+    response: Response,
+    request: Request,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    if not config.allow_self_registration:
+        raise HTTPException(status_code=403, detail="当前未开放自助注册，请联系管理员获取邀请链接")
+    username = normalize_username(payload.username)
+    if username.startswith(DELETED_USERNAME_PREFIX) or username in RESERVED_USERNAMES:
+        raise HTTPException(status_code=400, detail="该账号名由系统保留，请更换其他账号名")
+    client_ip = request.client.host if request.client else "unknown"
+    signup_bucket_key = f"signup:{client_ip}"
+    now = datetime.now(UTC)
+    db_bucket = db.get(LoginRateLimit, signup_bucket_key)
+    if db_bucket is not None:
+        window_start = _as_utc(db_bucket.window_started_at)
+        if (now - window_start).total_seconds() > SIGNUP_WINDOW_SECONDS:
+            db.delete(db_bucket)
+            db.commit()
+            db_bucket = None
+        elif db_bucket.attempts >= SIGNUP_MAX_PER_IP:
+            raise HTTPException(status_code=429, detail="注册过于频繁，请一小时后重试")
+
+    recovery_key = secrets.token_urlsafe(32)
+    account = UserAccount(
+        username=username,
+        display_name=payload.display_name.strip(),
+        password_hash=hash_password(payload.password),
+        recovery_key_hash=_code_hash(recovery_key),
+        role="tester",
+        is_active=True,
+        hermes_connector_key=None,
+    )
+    db.add(account)
+    try:
+        db.flush()
+    except IntegrityError as exc:
+        db.rollback()
+        raise HTTPException(status_code=409, detail="该账号名已被使用") from exc
+
+    if db_bucket is None:
+        db.add(
+            LoginRateLimit(
+                bucket_key=signup_bucket_key,
+                attempts=1,
+                window_started_at=now,
+                updated_at=now,
+            )
+        )
+    else:
+        db_bucket.attempts += 1
+        db_bucket.updated_at = now
+    db.add(
+        AuditEvent(
+            account_id=account.id,
+            event_type="account.self_registered",
+            actor=account.username,
+            entity_id=account.id,
+            payload_json={"agreed_to_terms": True},
+        )
+    )
+    db.commit()
+    db.refresh(account)
+    token, expires_at = issue_session(
+        account, response, config, return_token=payload.return_token
+    )
+    result: dict = {
+        "ok": True,
+        "account": _account_payload(account, config),
+        "recoveryKey": recovery_key,
+    }
+    if payload.return_token:
+        result["accessToken"] = token
+        result["tokenType"] = "Bearer"
+        result["expiresAt"] = expires_at.isoformat()
+    return result
 
 
 @app.get("/api/v1/admin/accounts")
@@ -875,12 +976,14 @@ def admin_create_password_reset(
 
 @app.post("/api/v1/auth/logout")
 def auth_logout(
+    request: Request,
     response: Response,
     token: str | None = Cookie(default=None, alias=COOKIE_NAME),
     config: Settings = Depends(get_settings),
     db: Session = Depends(get_db),
 ):
-    logout(response, token=token, settings=config, db=db)
+    effective_token = extract_bearer_token(request) or token
+    logout(response, token=effective_token, settings=config, db=db)
     return {"ok": True}
 
 

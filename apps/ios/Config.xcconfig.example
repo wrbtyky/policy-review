@@ -1,0 +1,5 @@
+// Copy to apps/ios/Config.local.xcconfig (gitignored) and set your real server & Bundle ID.
+// Note: In xcconfig files, write `https:/$()/your-domain.example` so `//` is not parsed as a comment.
+
+HJ_API_BASE_URL = https:/$()/review.example.com
+PRODUCT_BUNDLE_IDENTIFIER = com.example.policyreview

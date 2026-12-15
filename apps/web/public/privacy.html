@@ -1,0 +1,87 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <meta name="theme-color" content="#1D1D1F" />
+  <title>隐私政策 · 衡见独立保单检视</title>
+  <style>
+    :root {
+      --bg: #F5F5F7;
+      --surface: #FFFFFF;
+      --ink: #1D1D1F;
+      --muted: #6E6E73;
+      --accent: #0071E3;
+      --border: #D2D2D7;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      padding: 24px 16px 56px;
+      background: var(--bg);
+      color: var(--ink);
+      font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+      line-height: 1.7;
+      -webkit-font-smoothing: antialiased;
+    }
+    main {
+      max-width: 720px;
+      margin: 0 auto;
+      background: var(--surface);
+      border-radius: 18px;
+      padding: 32px 28px;
+      box-shadow: 0 1px 3px rgba(0,0,0,0.06);
+    }
+    .eyebrow {
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.08em;
+      color: var(--accent);
+      text-transform: uppercase;
+    }
+    h1 { font-size: 28px; margin: 6px 0 8px; letter-spacing: -0.02em; }
+    h2 { font-size: 18px; margin: 28px 0 8px; padding-top: 16px; border-top: 1px solid #ECECF0; }
+    p, li { font-size: 15px; color: #3A3A3C; }
+    ul { padding-left: 20px; }
+    .meta { font-size: 13px; color: var(--muted); margin-bottom: 20px; }
+    a { color: var(--accent); text-decoration: none; }
+    a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main>
+    <div class="eyebrow">PRIVACY POLICY</div>
+    <h1>衡见 · 保单检视隐私政策</h1>
+    <div class="meta">生效日期：2026 年 12 月 · 适用于衡见 Web 端及 iOS / iPadOS 原生应用</div>
+
+    <p>「衡见 · 独立保单检视」（以下简称“本应用”）高度重视个人隐私与保单数据安全。本政策清晰说明我们如何收集、使用、保护与删除您的信息。</p>
+
+    <h2>1. 我们收集的信息</h2>
+    <ul>
+      <li><strong>账号基础信息</strong>：您注册时主动填写的账号名、显示姓名，以及经单向加盐哈希处理后的密码与恢复密钥摘要（服务器不保存密码或恢复密钥明文）。</li>
+      <li><strong>您主动上传的保单材料</strong>：仅在您发起检视任务时用于确定性解析与展示。加密 PDF 的打开密码仅在当次任务内存中使用，绝不落盘、不写入钥匙串、不记录日志。</li>
+      <li><strong>检视结果与服务记录</strong>：您确认保存的检视报告、关键时点提醒和条款核对台账，严格按您的独立账号隔离存储。</li>
+    </ul>
+
+    <h2>2. 我们绝不做的事</h2>
+    <ul>
+      <li>不接入任何第三方广告 SDK、行为画像或跨应用追踪（Tracking）。</li>
+      <li>不将您的客户保单、姓名或金额共享给其他账号或未授权的第三方服务。</li>
+      <li>不将任何保单数据用于 AI 模型训练。</li>
+    </ul>
+
+    <h2>3. 数据安全与保留</h2>
+    <ul>
+      <li>所有网络传输均使用 HTTPS 加密；iOS 端登录令牌仅保存在系统受保护的 Keychain（仅本设备解锁时可访问）。</li>
+      <li>上传的原始 PDF 文件仅在临时隔离目录中短时留存以供核对，到期或删除后自动物理清理。</li>
+      <li>iOS 客户端支持 Face ID / Touch ID 应用锁与切后台自动隐私模糊遮罩。</li>
+    </ul>
+
+    <h2>4. 账号与数据自主删除</h2>
+    <p>您可以随时在应用内「账号与设置」中点击<strong>「删除我的账号和全部检视」</strong>，系统将立即使所有已登录设备会话失效，并彻底清理与您账号关联的客户档案、检视报告、时点提醒与条款台账。</p>
+
+    <h2>5. 联系与支持</h2>
+    <p>如对本隐私政策或数据删除有任何疑问，请访问 <a href="/support.html">技术支持页面</a> 获取帮助。</p>
+  </main>
+</body>
+</html>
