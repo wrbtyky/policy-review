@@ -8,7 +8,7 @@ from io import BytesIO
 import pytest
 from app.config import get_settings
 from app.db import Base
-from app.health import readiness_status, record_worker_heartbeat
+from app.health import EXPECTED_SCHEMA_REVISION, readiness_status, record_worker_heartbeat
 from app.models import Customer, Review, ReviewJob, UserAccount
 from app.parser import ParsedReport
 from app.reports import render_pdf
@@ -340,8 +340,9 @@ def test_production_readiness_requires_alembic_release_revision(tmp_path) -> Non
         db.execute(
             text(
                 "UPDATE alembic_version "
-                "SET version_num = '0004_multi_account'"
-            )
+                "SET version_num = :version_num"
+            ),
+            {"version_num": EXPECTED_SCHEMA_REVISION},
         )
         db.commit()
         payload, ready = readiness_status(db, settings, now=now)

@@ -5,6 +5,7 @@ from alembic import command
 from alembic.config import Config
 from app import models  # noqa: F401
 from app.db import Base
+from app.health import EXPECTED_SCHEMA_REVISION
 from sqlalchemy import create_engine, inspect, text
 from sqlalchemy.exc import IntegrityError
 
@@ -29,6 +30,10 @@ EXPECTED_TABLES = {
     "worker_heartbeats",
 }
 EXPECTED_REVISION = "0006_service_loop_v1"
+
+
+def test_health_expected_schema_revision_matches_alembic_head() -> None:
+    assert EXPECTED_SCHEMA_REVISION == EXPECTED_REVISION
 
 
 def test_initial_migration_round_trip(tmp_path, monkeypatch) -> None:

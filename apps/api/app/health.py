@@ -10,7 +10,7 @@ from .config import Settings
 from .models import WorkerHeartbeat
 
 MAINTENANCE_SERVICE = "maintenance"
-EXPECTED_SCHEMA_REVISION = "0004_multi_account"
+EXPECTED_SCHEMA_REVISION = "0006_service_loop_v1"
 
 
 def _schema_is_current(db: Session, settings: Settings) -> bool:
@@ -27,6 +27,9 @@ def _schema_is_current(db: Session, settings: Settings) -> bool:
         "deletion_jobs": {"id", "customer_id", "status"},
         "deletion_tombstones": {"id", "subject_hash", "retain_until"},
         "worker_heartbeats": {"service_name", "last_seen_at", "details_json"},
+        "login_rate_limits": {"bucket_key", "attempts", "window_started_at"},
+        "policy_deadlines": {"id", "account_id", "customer_id", "due_date", "status"},
+        "clause_references": {"id", "account_id", "clause_code", "product_name"},
     }
     for table, columns in required_columns.items():
         if not schema.has_table(table):
