@@ -3,18 +3,141 @@ import SwiftUI
 
 struct ReviewDetailView: View {
     @Environment(AppSession.self) private var session
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     let reviewId: String
 
     @State private var review: ReviewDetail?
     @State private var diffSummary: ReviewDiffSummary?
+    @State private var groupSummary: GroupInsuranceSummary?
     @State private var isLoading = false
     @State private var isConfirming = false
     @State private var errorMessage: String?
     @State private var statusBanner: String?
+
     @State private var showExportSheet = false
-    @State private var pdfViewerPage: Int?
+    @State private var showReconcileSheet = false
+    @State private var editingPolicyIndex: Int?
+    @State private var pdfSheetPage: Int?
+    @State private var showSplitPDF = true
+    @State private var splitPDFPage = 1
+
+    private var hasLocalPDF: Bool {
+        session.localPDFURLs[reviewId] != nil
+    }
+
+    private var isSideBySideActive: Bool {
+        horizontalSizeClass == .regular && hasLocalPDF && showSplitPDF
+    }
 
     var body: some View {
+        Group {
+            if isSideBySideActive, let pdfURL = session.localPDFURLs[reviewId] {
+                // True iPadOS Side-by-Side Workspace: Live PDFKit on left, interactive review form on right
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        HStack {
+                            Label("原始保单 · 第 \(splitPDFPage) 页", systemImage: "doc.richtext")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(HJColors.inkSecondary)
+                            Spacer()
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(HJColors.surface)
+                        Divider()
+                        EmbeddedPDFKitView(url: pdfURL, targetPage: splitPDFPage)
+                    }
+                    .frame(maxWidth: .infinity)
+
+                    Divider()
+
+                    reviewScrollContent
+                        .frame(maxWidth: .infinity)
+                }
+            } else {
+                reviewScrollContent
+            }
+        }
+        .background(HJColors.canvas)
+        .navigationTitle(review?.customerName ?? "检视详情")
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if hasLocalPDF {
+                    if horizontalSizeClass == .regular {
+                        Button {
+                            withAnimation { showSplitPDF.toggle() }
+                        } label: {
+                            Label(
+                                showSplitPDF ? "收起原件" : "分屏原件",
+                                systemImage: showSplitPDF ? "rectangle.righthalf.inset.filled" : "rectangle.split.2x1"
+                            )
+                        }
+                    } else {
+                        Button {
+                            pdfSheetPage = 1
+                        } label: {
+                            Label("原件", systemImage: "doc.richtext")
+                        }
+                    }
+                }
+            }
+        }
+        .sheet(isPresented: $showExportSheet) {
+            if let review {
+                ExportShareView(review: review)
+            }
+        }
+        .sheet(isPresented: $showReconcileSheet) {
+            if let review {
+                PremiumReconciliationSheet(summary: review.summary) { decision in
+                    let updated = try await session.api.patchReviewDraft(
+                        id: review.id,
+                        schemaVersion: review.schemaVersion ?? 2,
+                        revision: review.revision,
+                        premiumReconciliation: decision
+                    )
+                    self.review = updated
+                    statusBanner = "年度保费口径核对已保存"
+                }
+            }
+        }
+        .sheet(item: Binding(
+            get: { editingPolicyIndex.map { PolicyEditTarget(index: $0) } },
+            set: { editingPolicyIndex = $0?.index }
+        )) { target in
+            if let review, review.policies.indices.contains(target.index) {
+                PolicyEditorSheet(policy: review.policies[target.index]) { editedPolicy in
+                    var updatedPolicies = review.policies
+                    updatedPolicies[target.index] = editedPolicy
+                    let updated = try await session.api.patchReviewDraft(
+                        id: review.id,
+                        schemaVersion: review.schemaVersion ?? 2,
+                        revision: review.revision,
+                        policies: updatedPolicies
+                    )
+                    self.review = updated
+                    statusBanner = "已保存保单「\(editedPolicy.productName ?? editedPolicy.policyNumber)」的核对修改"
+                }
+            }
+        }
+        .sheet(item: Binding(
+            get: { pdfSheetPage.map { PDFPageTarget(page: $0) } },
+            set: { pdfSheetPage = $0?.page }
+        )) { target in
+            if let url = session.localPDFURLs[reviewId] {
+                SourcePDFViewerView(fileURL: url, initialPage: target.page)
+            }
+        }
+        .task {
+            await load()
+        }
+        .refreshable {
+            await load()
+        }
+    }
+
+    private var reviewScrollContent: some View {
         ScrollView {
             if isLoading && review == nil {
                 ProgressView("正在加载检视详情…")
@@ -39,13 +162,10 @@ struct ReviewDetailView: View {
                             .background(HJColors.danger.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
                     }
 
-                    // Header Card
                     headerCard(review)
-
-                    // 5 Unified KPIs
                     kpiGrid(review.summary)
+                    reconciliationCard(review)
 
-                    // Incremental Diff Banner (if previous review exists)
                     if let diff = diffSummary, diff.hasPrevious {
                         HStack(spacing: 12) {
                             Image(systemName: "arrow.left.arrow.right.circle.fill")
@@ -64,7 +184,11 @@ struct ReviewDetailView: View {
                         .background(HJColors.accentSoft, in: RoundedRectangle(cornerRadius: 14))
                     }
 
-                    // Action Bar
+                    if let group = groupSummary, group.hasGroupPolicies == true {
+                        groupInsuranceCard(group)
+                    }
+
+                    // Primary Actions
                     HStack(spacing: 12) {
                         if review.status != "confirmed" {
                             Button {
@@ -99,25 +223,40 @@ struct ReviewDetailView: View {
                             Text("重点核对提示（\(review.issues.count)）")
                                 .font(.headline)
                                 .foregroundStyle(HJColors.inkPrimary)
-                            ForEach(review.issues) { issue in
-                                VStack(alignment: .leading, spacing: 4) {
-                                    Text(issue.title ?? issue.code ?? "需核对事项")
-                                        .font(.subheadline.weight(.semibold))
-                                        .foregroundStyle(HJColors.warning)
-                                    if let msg = issue.message {
-                                        Text(msg)
-                                            .font(.footnote)
-                                            .foregroundStyle(HJColors.inkSecondary)
+                            ForEach(Array(review.issues.enumerated()), id: \.offset) { index, issue in
+                                HStack(alignment: .top, spacing: 10) {
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(issue.title ?? issue.code ?? "需核对事项")
+                                            .font(.subheadline.weight(.semibold))
+                                            .foregroundStyle(issue.resolved == true ? HJColors.positive : HJColors.warning)
+                                        if let msg = issue.message {
+                                            Text(msg)
+                                                .font(.footnote)
+                                                .foregroundStyle(HJColors.inkSecondary)
+                                        }
+                                    }
+                                    Spacer()
+                                    if issue.resolved != true {
+                                        Button("已核对") {
+                                            Task { await resolveIssue(reviewId: review.id, index: index) }
+                                        }
+                                        .font(.caption.weight(.semibold))
+                                        .buttonStyle(.bordered)
+                                    } else {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .foregroundStyle(HJColors.positive)
                                     }
                                 }
                                 .padding(12)
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .background(HJColors.warning.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
+                                .background(
+                                    (issue.resolved == true ? HJColors.positive : HJColors.warning).opacity(0.08),
+                                    in: RoundedRectangle(cornerRadius: 12)
+                                )
                             }
                         }
                     }
 
-                    // Policies Section
+                    // Policies Section (tap any card to edit)
                     VStack(alignment: .leading, spacing: 10) {
                         HStack {
                             Text("保单明细（\(review.policies.count) 份）")
@@ -132,8 +271,8 @@ struct ReviewDetailView: View {
                             }
                         }
 
-                        ForEach(review.policies) { policy in
-                            policyCard(policy)
+                        ForEach(Array(review.policies.enumerated()), id: \.offset) { index, policy in
+                            policyCard(policy, index: index)
                         }
                     }
 
@@ -163,7 +302,6 @@ struct ReviewDetailView: View {
                         }
                     }
 
-                    // Compliance Disclaimer
                     Text("提示：以上金额、日期与状态均来源于保单原件确定性整理与人工核对，不构成收益承诺或投保建议，具体保障责任以正式保险合同原文为准。")
                         .font(.caption)
                         .foregroundStyle(HJColors.inkMuted)
@@ -171,39 +309,6 @@ struct ReviewDetailView: View {
                 }
                 .padding(HJLayout.pagePadding)
             }
-        }
-        .background(HJColors.canvas)
-        .navigationTitle(review?.customerName ?? "检视详情")
-        .navigationBarTitleDisplayMode(.inline)
-        .toolbar {
-            ToolbarItem(placement: .topBarTrailing) {
-                if session.localPDFURLs[reviewId] != nil {
-                    Button {
-                        pdfViewerPage = 1
-                    } label: {
-                        Label("原件", systemImage: "doc.richtext")
-                    }
-                }
-            }
-        }
-        .sheet(isPresented: $showExportSheet) {
-            if let review {
-                ExportShareView(review: review)
-            }
-        }
-        .sheet(item: Binding(
-            get: { pdfViewerPage.map { PDFPageTarget(page: $0) } },
-            set: { pdfViewerPage = $0?.page }
-        )) { target in
-            if let url = session.localPDFURLs[reviewId] {
-                SourcePDFViewerView(fileURL: url, initialPage: target.page)
-            }
-        }
-        .task {
-            await load()
-        }
-        .refreshable {
-            await load()
         }
     }
 
@@ -260,7 +365,54 @@ struct ReviewDetailView: View {
         .background(HJColors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
 
-    private func policyCard(_ policy: PolicyRecord) -> some View {
+    private func reconciliationCard(_ review: ReviewDetail) -> some View {
+        let needsConfirm = review.summary.premiumReconciliation?.requiresConfirmation == true
+        return HStack(spacing: 12) {
+            Image(systemName: needsConfirm ? "exclamationmark.circle.fill" : "checkmark.shield.fill")
+                .font(.title3)
+                .foregroundStyle(needsConfirm ? HJColors.warning : HJColors.positive)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(needsConfirm ? "需人工确认年度保费口径" : "年度应交保费口径")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(HJColors.inkPrimary)
+                Text(
+                    review.summary.premiumReconciliation?.confirmationNote
+                        ?? "点击核对原件汇总、12 个月明细或确认已缴清无未来待缴"
+                )
+                .font(.caption)
+                .foregroundStyle(HJColors.inkSecondary)
+                .lineLimit(2)
+            }
+            Spacer()
+            Button("核对") {
+                showReconcileSheet = true
+            }
+            .font(.caption.weight(.semibold))
+            .buttonStyle(.bordered)
+        }
+        .padding(14)
+        .background(HJColors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func groupInsuranceCard(_ group: GroupInsuranceSummary) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label("团体险衔接提醒（\(group.count ?? 0) 份）", systemImage: "person.3.fill")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(HJColors.accent)
+            if let checklist = group.checklist {
+                ForEach(checklist.prefix(4), id: \.self) { item in
+                    Text("• \(item)")
+                        .font(.caption)
+                        .foregroundStyle(HJColors.inkSecondary)
+                }
+            }
+        }
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(HJColors.surface, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
+    }
+
+    private func policyCard(_ policy: PolicyRecord, index: Int) -> some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .top) {
                 VStack(alignment: .leading, spacing: 3) {
@@ -282,7 +434,7 @@ struct ReviewDetailView: View {
                 }
             }
 
-            HStack(spacing: 16) {
+            HStack(spacing: 14) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("被保人").font(.caption2).foregroundStyle(HJColors.inkMuted)
                     Text(policy.insured ?? "—").font(.caption.weight(.medium))
@@ -296,15 +448,27 @@ struct ReviewDetailView: View {
                     Text(HJFormat.currency(policy.cashValue)).font(.caption.monospacedDigit().weight(.medium))
                 }
                 Spacer()
-                if let firstPage = policy.sourcePages?.first, session.localPDFURLs[reviewId] != nil {
+                if let firstPage = policy.sourcePages?.first, hasLocalPDF {
                     Button {
-                        pdfViewerPage = firstPage
+                        if isSideBySideActive {
+                            splitPDFPage = firstPage
+                        } else {
+                            pdfSheetPage = firstPage
+                        }
                     } label: {
                         Label("第 \(firstPage) 页", systemImage: "doc.viewfinder")
                             .font(.caption.weight(.semibold))
                     }
                     .buttonStyle(.bordered)
                 }
+                Button {
+                    editingPolicyIndex = index
+                } label: {
+                    Image(systemName: "pencil")
+                        .font(.caption.weight(.semibold))
+                }
+                .buttonStyle(.bordered)
+                .accessibilityLabel("编辑保单")
             }
         }
         .padding(14)
@@ -318,8 +482,10 @@ struct ReviewDetailView: View {
         do {
             async let detailTask = session.api.getReview(id: reviewId)
             async let diffTask = try? session.api.getReviewDiff(id: reviewId)
+            async let groupTask = try? session.api.getGroupSummary(reviewId: reviewId)
             review = try await detailTask
             diffSummary = await diffTask
+            groupSummary = await groupTask
         } catch HJAPIError.unauthorized {
             await session.handleUnauthorized()
         } catch {
@@ -334,6 +500,17 @@ struct ReviewDetailView: View {
         do {
             review = try await session.api.confirmReview(id: current.id, revision: current.revision)
             statusBanner = "已确认核对结果，现在可以导出客户报告"
+        } catch HJAPIError.unauthorized {
+            await session.handleUnauthorized()
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
+    private func resolveIssue(reviewId: String, index: Int) async {
+        errorMessage = nil
+        do {
+            review = try await session.api.resolveIssue(reviewId: reviewId, issueIndex: index)
         } catch HJAPIError.unauthorized {
             await session.handleUnauthorized()
         } catch {
@@ -357,4 +534,9 @@ struct ReviewDetailView: View {
 private struct PDFPageTarget: Identifiable {
     let page: Int
     var id: Int { page }
+}
+
+private struct PolicyEditTarget: Identifiable {
+    let index: Int
+    var id: Int { index }
 }

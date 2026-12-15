@@ -29,6 +29,8 @@ final class AppSession {
 
     // Shared in-memory source PDFs for current review session (never persisted permanently)
     var localPDFURLs: [String: URL] = [:]
+    // PDFs handed off from WeChat / Files / Mail via iOS "Open in 衡见"
+    var incomingPDFURLs: [URL] = []
 
     var bannerMessage: String?
 
@@ -180,11 +182,26 @@ final class AppSession {
         try await center.add(request)
     }
 
+    func enqueueIncomingPDF(_ url: URL) {
+        let accessed = url.startAccessingSecurityScopedResource()
+        defer { if accessed { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else { return }
+        let tempURL = FileManager.default.temporaryDirectory
+            .appendingPathComponent("hj-incoming-\(UUID().uuidString)-\(url.lastPathComponent)")
+        do {
+            try data.write(to: tempURL, options: [.atomic, .completeFileProtection])
+            incomingPDFURLs.append(tempURL)
+        } catch {
+            bannerMessage = "读取共享 PDF 失败"
+        }
+    }
+
     private func clearLocalState() {
         isAuthenticated = false
         account = nil
         pendingRecoveryKey = nil
         isAppLocked = false
         localPDFURLs.removeAll()
+        incomingPDFURLs.removeAll()
     }
 }

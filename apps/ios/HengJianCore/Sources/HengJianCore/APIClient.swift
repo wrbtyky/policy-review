@@ -174,6 +174,75 @@ public actor HJAPIClient {
         try await request(path: "/api/v1/reviews/\(id)/diff", method: "GET")
     }
 
+    public func getGroupSummary(reviewId: String) async throws -> GroupInsuranceSummary {
+        try await request(path: "/api/v1/reviews/\(reviewId)/group-summary", method: "GET")
+    }
+
+    public func patchReviewDraft(
+        id: String,
+        schemaVersion: Int,
+        revision: Int,
+        customerName: String? = nil,
+        policies: [PolicyRecord]? = nil,
+        premiumReconciliation: PremiumReconciliationDecision? = nil
+    ) async throws -> ReviewDetail {
+        struct PatchBody: Encodable {
+            let schema_version: Int
+            let revision: Int
+            let customer_name: String?
+            let policies: [PolicyRecord]?
+            let premium_reconciliation: PremiumReconciliationDecision?
+        }
+        return try await request(
+            path: "/api/v1/reviews/\(id)/draft",
+            method: "PATCH",
+            jsonBody: PatchBody(
+                schema_version: schemaVersion,
+                revision: revision,
+                customer_name: customerName,
+                policies: policies,
+                premium_reconciliation: premiumReconciliation
+            )
+        )
+    }
+
+    public func resolveIssue(reviewId: String, issueIndex: Int) async throws -> ReviewDetail {
+        try await request(
+            path: "/api/v1/reviews/\(reviewId)/issues/\(issueIndex)/resolve",
+            method: "POST"
+        )
+    }
+
+    // MARK: - Agent Profile
+
+    public func getAgentProfile() async throws -> AgentProfile {
+        try await request(path: "/api/v1/agent-profile", method: "GET")
+    }
+
+    public func updateAgentProfile(
+        displayName: String,
+        phone: String?,
+        wechat: String?,
+        qrDataUrl: String? = nil
+    ) async throws -> AgentProfile {
+        struct Body: Encodable {
+            let display_name: String
+            let phone: String?
+            let wechat: String?
+            let qr_data_url: String?
+        }
+        return try await request(
+            path: "/api/v1/agent-profile",
+            method: "PUT",
+            jsonBody: Body(
+                display_name: displayName.trimmingCharacters(in: .whitespacesAndNewlines),
+                phone: phone?.isEmpty == true ? nil : phone,
+                wechat: wechat?.isEmpty == true ? nil : wechat,
+                qr_data_url: qrDataUrl
+            )
+        )
+    }
+
     // MARK: - Upload, Unlock & Poll
 
     public func uploadReviewPDFs(files: [(filename: String, data: Data)]) async throws -> ReviewJobCreated {

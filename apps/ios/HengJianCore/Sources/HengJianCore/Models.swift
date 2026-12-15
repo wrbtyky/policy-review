@@ -249,6 +249,13 @@ public struct ReviewIssue: Codable, Sendable, Equatable, Identifiable {
     public var title: String?
     public var message: String?
     public var suggestion: String?
+    public var resolved: Bool?
+    public var resolvedBy: String?
+
+    enum CodingKeys: String, CodingKey {
+        case code, severity, title, message, suggestion, resolved
+        case resolvedBy = "resolved_by"
+    }
 }
 
 public struct ReviewDetail: Codable, Sendable, Equatable, Identifiable {
@@ -342,6 +349,74 @@ public struct ReviewDiffSummary: Codable, Sendable, Equatable {
         case addedCount = "added_count"
         case missingCount = "missing_count"
         case changedCount = "changed_count"
+    }
+}
+
+public struct AgentProfile: Codable, Sendable, Equatable {
+    public var displayName: String?
+    public var phone: String?
+    public var wechat: String?
+    public var qrDataUrl: String?
+
+    enum CodingKeys: String, CodingKey {
+        case phone, wechat
+        case displayName = "display_name"
+        case qrDataUrl = "qr_data_url"
+    }
+}
+
+public struct GroupPolicyItem: Codable, Sendable, Equatable, Identifiable {
+    public var id: String { "\(policyNumber ?? "grp")-\(productName ?? "")" }
+    public let policyNumber: String?
+    public let productName: String?
+    public let insurer: String?
+    public let expiryDate: String?
+    public let daysRemaining: Int?
+
+    enum CodingKeys: String, CodingKey {
+        case insurer
+        case policyNumber = "policy_number"
+        case productName = "product_name"
+        case expiryDate = "expiry_date"
+        case daysRemaining = "days_remaining"
+    }
+}
+
+public struct GroupInsuranceSummary: Codable, Sendable, Equatable {
+    public let hasGroupPolicies: Bool?
+    public let count: Int?
+    public let policies: [GroupPolicyItem]?
+    public let checklist: [String]?
+
+    enum CodingKeys: String, CodingKey {
+        case count, policies, checklist
+        case hasGroupPolicies = "has_group_policies"
+    }
+}
+
+public enum ReconciliationBasis: String, CaseIterable, Sendable, Identifiable {
+    case reported = "reported"
+    case schedule = "schedule"
+    case noUpcoming = "no_upcoming"
+
+    public var id: String { rawValue }
+
+    public var title: String {
+        switch self {
+        case .reported: return "以原件汇总口径为准"
+        case .schedule: return "以月度明细分项合计数为准"
+        case .noUpcoming: return "确认无未来一年待缴（如已缴清/趸交）"
+        }
+    }
+}
+
+public struct PremiumReconciliationDecision: Encodable, Sendable, Equatable {
+    public let selected_basis: String
+    public let confirmation_note: String
+
+    public init(basis: ReconciliationBasis, note: String) {
+        self.selected_basis = basis.rawValue
+        self.confirmation_note = note
     }
 }
 

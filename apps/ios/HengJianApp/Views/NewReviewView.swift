@@ -15,6 +15,7 @@ struct NewReviewView: View {
 
     @State private var selectedFiles: [SelectedPDF] = []
     @State private var showFileImporter = false
+    @State private var showDocumentScanner = false
     @State private var consentAccepted = false
     @State private var activeJob: ReviewJobCreated?
     @State private var passwords: [String: String] = [:]
@@ -34,18 +35,32 @@ struct NewReviewView: View {
                         .font(.footnote)
                         .foregroundStyle(HJColors.inkSecondary)
 
-                    Button {
-                        showFileImporter = true
-                    } label: {
-                        Label(
-                            selectedFiles.isEmpty ? "从「文件」选择 PDF" : "重新选择 PDF（已选 \(selectedFiles.count) 份）",
-                            systemImage: "folder.badge.plus"
-                        )
-                        .font(.subheadline.weight(.semibold))
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 12)
+                    HStack(spacing: 10) {
+                        Button {
+                            showFileImporter = true
+                        } label: {
+                            Label(
+                                selectedFiles.isEmpty ? "从「文件」选择 PDF" : "选择 PDF（\(selectedFiles.count)）",
+                                systemImage: "folder.badge.plus"
+                            )
+                            .font(.subheadline.weight(.semibold))
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 12)
+                        }
+                        .buttonStyle(.bordered)
+
+                        if DocumentScannerView.isAvailable {
+                            Button {
+                                showDocumentScanner = true
+                            } label: {
+                                Label("扫描纸质保单", systemImage: "doc.viewfinder")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.vertical, 12)
+                            }
+                            .buttonStyle(.bordered)
+                        }
                     }
-                    .buttonStyle(.bordered)
 
                     ForEach(selectedFiles) { file in
                         HStack {
@@ -176,6 +191,41 @@ struct NewReviewView: View {
         ) { result in
             handleFileSelection(result)
         }
+        .sheet(isPresented: $showDocumentScanner) {
+            DocumentScannerView(
+                onScanPDF: { url, data in
+                    selectedFiles.append(
+                        SelectedPDF(filename: url.lastPathComponent, tempURL: url, data: data)
+                    )
+                    activeJob = nil
+                    showDocumentScanner = false
+                },
+                onCancel: {
+                    showDocumentScanner = false
+                }
+            )
+            .ignoresSafeArea()
+        }
+        .onAppear {
+            consumeIncomingPDFs()
+        }
+        .onChange(of: session.incomingPDFURLs.count) { _, _ in
+            consumeIncomingPDFs()
+        }
+    }
+
+    private func consumeIncomingPDFs() {
+        guard !session.incomingPDFURLs.isEmpty else { return }
+        let urls = session.incomingPDFURLs
+        session.incomingPDFURLs.removeAll()
+        for url in urls {
+            if let data = try? Data(contentsOf: url) {
+                selectedFiles.append(
+                    SelectedPDF(filename: url.lastPathComponent, tempURL: url, data: data)
+                )
+            }
+        }
+        activeJob = nil
     }
 
     private func handleFileSelection(_ result: Result<[URL], Error>) {

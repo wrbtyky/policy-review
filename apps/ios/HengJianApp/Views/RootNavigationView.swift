@@ -22,38 +22,47 @@ enum RootTab: String, CaseIterable, Identifiable {
 }
 
 struct RootNavigationView: View {
+    @Environment(AppSession.self) private var session
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @State private var selectedTab: RootTab = .reviews
     @State private var sidebarSelection: RootTab? = .reviews
     @State private var activeReviewId: String?
 
     var body: some View {
-        if horizontalSizeClass == .regular {
-            // Native iPadOS NavigationSplitView sidebar experience
-            NavigationSplitView {
-                List(RootTab.allCases, selection: $sidebarSelection) { tab in
-                    Label(tab.rawValue, systemImage: tab.systemImage)
-                        .tag(tab)
+        Group {
+            if horizontalSizeClass == .regular {
+                // Native iPadOS NavigationSplitView sidebar experience
+                NavigationSplitView {
+                    List(RootTab.allCases, selection: $sidebarSelection) { tab in
+                        Label(tab.rawValue, systemImage: tab.systemImage)
+                            .tag(tab)
+                    }
+                    .navigationTitle("衡见")
+                } detail: {
+                    tabContent(sidebarSelection ?? .reviews)
                 }
-                .navigationTitle("衡见")
-            } detail: {
-                tabContent(sidebarSelection ?? .reviews)
+                .onChange(of: sidebarSelection) { _, newValue in
+                    if let newValue {
+                        selectedTab = newValue
+                    }
+                }
+            } else {
+                // Native iPhone TabView experience
+                TabView(selection: $selectedTab) {
+                    ForEach(RootTab.allCases) { tab in
+                        tabContent(tab)
+                            .tabItem {
+                                Label(tab.rawValue, systemImage: tab.systemImage)
+                            }
+                            .tag(tab)
+                    }
+                }
             }
-            .onChange(of: sidebarSelection) { _, newValue in
-                if let newValue {
-                    selectedTab = newValue
-                }
-            }
-        } else {
-            // Native iPhone TabView experience
-            TabView(selection: $selectedTab) {
-                ForEach(RootTab.allCases) { tab in
-                    tabContent(tab)
-                        .tabItem {
-                            Label(tab.rawValue, systemImage: tab.systemImage)
-                        }
-                        .tag(tab)
-                }
+        }
+        .onChange(of: session.incomingPDFURLs.count) { _, newCount in
+            if newCount > 0 {
+                selectedTab = .upload
+                sidebarSelection = .upload
             }
         }
     }

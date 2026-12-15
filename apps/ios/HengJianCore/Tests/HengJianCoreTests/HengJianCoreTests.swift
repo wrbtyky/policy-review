@@ -87,3 +87,39 @@ actor MockTransport: HTTPTransport {
     #expect(HJFormat.deadlineStatusLabel("completed") == "已办妥")
     #expect(HJFormat.reviewStatusLabel("confirmed") == "已确认")
 }
+
+@Test func patchReviewDraftEncodesPremiumReconciliationDecision() async throws {
+    let store = InMemoryTokenStore(initialToken: "tok-patch")
+    let detailPayload = """
+    {
+      "id": "rev-1",
+      "customer_id": "cust-1",
+      "customer_name": "测试客户",
+      "status": "draft",
+      "schema_version": 2,
+      "revision": 2,
+      "summary": {"customer_name": "测试客户", "policy_count": 1},
+      "policies": [],
+      "schedules": [],
+      "issues": []
+    }
+    """.data(using: .utf8)!
+
+    let transport = MockTransport { req in
+        #expect(req.httpMethod == "PATCH")
+        #expect(req.url?.path == "/api/v1/reviews/rev-1/draft")
+        let bodyString = String(data: req.httpBody ?? Data(), encoding: .utf8) ?? ""
+        #expect(bodyString.contains("no_upcoming"))
+        #expect(bodyString.contains("全部保单已缴清"))
+        return (200, detailPayload)
+    }
+
+    let client = HJAPIClient(tokenStore: store, transport: transport)
+    let updated = try await client.patchReviewDraft(
+        id: "rev-1",
+        schemaVersion: 2,
+        revision: 1,
+        premiumReconciliation: PremiumReconciliationDecision(basis: .noUpcoming, note: "全部保单已缴清")
+    )
+    #expect(updated.revision == 2)
+}

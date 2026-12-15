@@ -107,7 +107,7 @@
 				};
 			};
 			buildConfigurationList = AA0000140000000000000001 /* Build configuration list for PBXProject "HengJian" */;
-			developmentRegion = zh-Hans;
+			developmentRegion = "zh-Hans";
 			hasScannedForEncodings = 0;
 			knownRegions = (
 				en,
@@ -197,6 +197,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = W92Q2G677G;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HengJianApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
@@ -216,12 +217,12 @@
 		};
 		AA0000190000000000000001 /* Release */ = {
 			isa = XCBuildConfiguration;
-			baseConfigurationReference = AA00002000000000000001 /* Config.xcconfig */;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
+				DEVELOPMENT_TEAM = W92Q2G677G;
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = HengJianApp/Info.plist;
 				IPHONEOS_DEPLOYMENT_TARGET = 17.0;

@@ -51,6 +51,9 @@ struct HengJianApp: App {
             .task {
                 await session.bootstrap()
             }
+            .onOpenURL { url in
+                session.enqueueIncomingPDF(url)
+            }
             .onChange(of: scenePhase) { _, newPhase in
                 switch newPhase {
                 case .background:

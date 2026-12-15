@@ -23,6 +23,7 @@ apps/ios/**/.build/
 apps/ios/**/.swiftpm/
 apps/ios/**/xcuserdata/
 apps/ios/Config.local.xcconfig
+.DS_Store
 *.log
 *.db
 *.sqlite*

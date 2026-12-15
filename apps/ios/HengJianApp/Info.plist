@@ -6,6 +6,21 @@
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
 	<string>衡见</string>
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>PDF 保单文件</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>com.adobe.pdf</string>
+			</array>
+		</dict>
+	</array>
 	<key>CFBundleExecutable</key>
 	<string>$(EXECUTABLE_NAME)</string>
 	<key>CFBundleIdentifier</key>
@@ -26,6 +41,10 @@
 	<false/>
 	<key>LSRequiresIPhoneOS</key>
 	<true/>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<key>NSCameraUsageDescription</key>
+	<string>用于拍摄纸质保单并自动矫正生成 PDF 进行保单检视。</string>
 	<key>NSFaceIDUsageDescription</key>
 	<string>使用面容 ID 解锁「衡见」，保护客户保单检视与隐私档案安全。</string>
 	<key>UIApplicationSceneManifest</key>

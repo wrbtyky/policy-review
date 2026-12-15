@@ -20,6 +20,11 @@ struct AccountSettingsView: View {
                     LabeledContent("账号名", value: "@\(account.username)")
                     LabeledContent("角色", value: account.isAdmin ? "管理员" : "独立账号")
                     LabeledContent("服务版本", value: "v\(session.serverVersion)")
+                    NavigationLink {
+                        AgentProfileView()
+                    } label: {
+                        Label("顾问报告名片设置", systemImage: "person.text.rectangle")
+                    }
                 }
             }
 
