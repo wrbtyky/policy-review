@@ -137,7 +137,7 @@ struct DeadlinesListView: View {
                     Button {
                         Task { await scheduleNotification(item) }
                     } label: {
-                        Image(systemName: "bell.badge.plus")
+                        Image(systemName: "bell.badge")
                     }
                     .buttonStyle(.bordered)
                     .accessibilityLabel("加入 iOS 本地通知提醒")

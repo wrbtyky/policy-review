@@ -70,6 +70,10 @@ struct CustomersListView: View {
                 ReviewDetailView(reviewId: reviewId)
             }
             .task {
+                if let id = initialReviewId {
+                    navigationPath = [id]
+                    initialReviewId = nil
+                }
                 await load()
             }
             .onChange(of: initialReviewId) { _, newValue in

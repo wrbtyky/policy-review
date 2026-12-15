@@ -28,6 +28,27 @@ struct RootNavigationView: View {
     @State private var sidebarSelection: RootTab? = .reviews
     @State private var activeReviewId: String?
 
+    init() {
+        #if DEBUG
+        let args = ProcessInfo.processInfo.arguments
+        if let idx = args.firstIndex(of: "-demoTab"), idx + 1 < args.count {
+            let tabArg = args[idx + 1]
+            let resolved: RootTab = switch tabArg {
+            case "upload": .upload
+            case "deadlines": .deadlines
+            case "clauses": .clauses
+            case "settings": .settings
+            default: .reviews
+            }
+            _selectedTab = State(initialValue: resolved)
+            _sidebarSelection = State(initialValue: resolved)
+        }
+        if let idx = args.firstIndex(of: "-demoReviewId"), idx + 1 < args.count {
+            _activeReviewId = State(initialValue: args[idx + 1])
+        }
+        #endif
+    }
+
     var body: some View {
         Group {
             if horizontalSizeClass == .regular {
