@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import re
 from collections import defaultdict
+from datetime import date
 from typing import Any
 
 from .design_tokens import CATEGORY_COLORS
@@ -505,6 +506,465 @@ def _build_insights(
     }
 
 
+def _parse_amount_range(raw: Any) -> tuple[float | None, float | None]:
+    text = str(raw or "").replace(",", "").replace("*", "").strip()
+    if not text:
+        return None, None
+    nums = [float(val) for val in re.findall(r"\d+(?:\.\d+)?", text)]
+    if not nums:
+        return None, None
+    if len(nums) == 1:
+        return nums[0], nums[0]
+    return min(nums[0], nums[1]), max(nums[0], nums[1])
+
+
+def _format_wan_clean(amount: float | None) -> str:
+    if amount is None:
+        return "待核实"
+    if abs(amount) >= 10_000:
+        wan = f"{amount / 10_000:.2f}".rstrip("0").rstrip(".")
+        return f"¥{wan}万"
+    if abs(amount - round(amount)) < 0.005:
+        return f"¥{amount:,.0f}"
+    return f"¥{amount:,.2f}"
+
+
+def _parse_simple_date(raw: Any) -> date | None:
+    match = re.search(r"(20\d{2}|19\d{2})[-/.年](\d{1,2})[-/.月](\d{1,2})", str(raw or ""))
+    if not match:
+        return None
+    try:
+        return date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+    except ValueError:
+        return None
+
+
+def _is_short_term_annual(effective_raw: Any, expiry_raw: Any) -> bool:
+    eff = _parse_simple_date(effective_raw)
+    exp = _parse_simple_date(expiry_raw)
+    if not eff or not exp:
+        return False
+    return 0 < (exp - eff).days <= 375
+
+
+def _build_advisory_diagnosis(
+    policies: list[dict[str, Any]],
+    summary: dict[str, Any],
+    schedule_rows: list[dict[str, Any]],
+) -> dict[str, Any]:
+    """Deterministic 4-pillar client summary and 5-dimension advisor gap diagnosis."""
+    coverage = summary.get("coverage") or {}
+    death_low, death_high = _parse_amount_range(coverage.get("death"))
+    ci_low, _ = _parse_amount_range(coverage.get("critical_illness"))
+    med_low, _ = _parse_amount_range(coverage.get("medical"))
+    survival_low, _ = _parse_amount_range(coverage.get("survival"))
+
+    # Collect main + rider entries with parent policy context
+    ci_entries: list[dict[str, Any]] = []
+    medical_entries: list[dict[str, Any]] = []
+    short_term_medical: list[dict[str, Any]] = []
+    high_end_medical = False
+    parent_owned: list[dict[str, Any]] = []
+    self_legal_beneficiary: list[dict[str, Any]] = []
+    all_legal_beneficiary: list[dict[str, Any]] = []
+    wealth_policies: list[dict[str, Any]] = []
+
+    high_end_keywords = ("特需", "高端", "国际部", "尊享", "臻爱", "传世", "环球")
+    for pol in policies:
+        pno = str(pol.get("policy_number") or "")
+        insurer = str(pol.get("insurer") or "")
+        pname = str(pol.get("product_name") or "")
+        applicant = str(pol.get("applicant") or "")
+        benef = str(pol.get("beneficiary_type") or "")
+        eff = pol.get("effective_date")
+        exp = pol.get("expiry_date")
+
+        if applicant and applicant != "本人" and (
+            "父母" in applicant or applicant not in {"本人", "待确认"}
+        ):
+            parent_owned.append(pol)
+
+        if benef == "法定":
+            all_legal_beneficiary.append(pol)
+            if applicant == "本人":
+                self_legal_beneficiary.append(pol)
+
+        if classify_policy(pol) == "wealth":
+            wealth_policies.append(pol)
+
+        items_to_scan = [
+            {
+                "policy_number": pno,
+                "insurer": insurer,
+                "product_name": pname,
+                "category": pol.get("category"),
+                "effective_date": eff,
+                "expiry_date": exp,
+                "applicant": applicant,
+                "is_rider": False,
+            }
+        ]
+        for rider in pol.get("riders") or []:
+            items_to_scan.append(
+                {
+                    "policy_number": pno,
+                    "insurer": insurer,
+                    "product_name": str(rider.get("product_name") or ""),
+                    "category": rider.get("category"),
+                    "effective_date": rider.get("effective_date") or eff,
+                    "expiry_date": rider.get("expiry_date") or exp,
+                    "applicant": applicant,
+                    "is_rider": True,
+                }
+            )
+
+        for entry in items_to_scan:
+            cat_key = classify_policy(entry)
+            name = entry["product_name"]
+            if cat_key == "critical" or "重疾" in name or "重大疾病" in name:
+                if "豁免" not in name:
+                    ci_entries.append(entry)
+            if cat_key == "medical" or "医疗" in name:
+                medical_entries.append(entry)
+                if _is_short_term_annual(entry["effective_date"], entry["expiry_date"]):
+                    short_term_medical.append(entry)
+                if any(kw in name for kw in high_end_keywords):
+                    high_end_medical = True
+
+    accelerated_ci = [item for item in ci_entries if "提前给付" in item["product_name"]]
+    legacy_ci = []
+    for item in ci_entries:
+        eff_date = _parse_simple_date(item.get("effective_date"))
+        if eff_date and eff_date < date(2021, 2, 1):
+            legacy_ci.append(item)
+
+    # 1. Four-Pillar Client Summary Cards
+    # Pillar 1: Critical Illness
+    ci_notes: list[str] = []
+    if ci_low is not None:
+        if ci_low < 500_000:
+            ci_notes.append("低于常见 50 万起配参考线，建议对照 3～5 年收入评估提额")
+        else:
+            ci_notes.append("已有基础重疾保额，建议结合收入与康复支出复核是否充足")
+    else:
+        ci_notes.append("原件未汇总重疾额度，需逐单核对")
+    if accelerated_ci:
+        ci_notes.append(
+            f"其中 {len(accelerated_ci)} 项为「提前给付型」，理赔重疾后主险身故保额同步减少"
+        )
+    if legacy_ci:
+        years = sorted({str(i["effective_date"])[:4] for i in legacy_ci if i.get("effective_date")})
+        ci_notes.append(f"含 {'/'.join(years)} 年旧条款重疾，建议核对轻中症与多次赔付范围")
+    ci_status = (
+        "urgent"
+        if ci_low is None or ci_low < 300_000
+        else "attention"
+        if ci_low < 500_000 or accelerated_ci or legacy_ci
+        else "good"
+    )
+
+    # Pillar 2: Medical
+    med_policy_count = len({item["policy_number"] for item in medical_entries})
+    med_notes: list[str] = []
+    if med_low is not None:
+        med_notes.append(f"涉及 {med_policy_count} 张保单的医疗责任")
+    else:
+        med_notes.append("本次资料未见明确医疗额度，建议优先补齐")
+    if short_term_medical:
+        st_count = len({i["policy_number"] for i in short_term_medical})
+        med_notes.append(f"含 {st_count} 张一年期医疗险，需盯紧续保与停售风险")
+    if not high_end_medical and medical_entries:
+        med_notes.append("以普通部医疗为主，未见特需/中高端病房层级")
+    med_status = (
+        "urgent"
+        if not medical_entries
+        else "attention"
+        if short_term_medical or med_policy_count >= 2 or not high_end_medical
+        else "good"
+    )
+
+    # Pillar 3: Life & Accident
+    life_value = _format_wan_clean(death_low)
+    life_notes: list[str] = []
+    if death_low is not None and death_high is not None and death_high >= death_low * 1.8:
+        life_value = f"疾病 {_format_wan_clean(death_low)}"
+        life_notes.append(
+            f"原报告峰值 {_format_wan_clean(death_high)} 含航空/轨道等意外叠加，非疾病身故保额"
+        )
+    elif death_low is not None:
+        life_notes.append("建议对照家庭房贷、负债与子女抚养周期评估是否足额")
+    else:
+        life_notes.append("未识别到身故保额汇总，需结合家庭责任核对")
+    if coverage.get("waiver") == "是":
+        life_notes.append("已含保费豁免责任（具体触发条件以条款为准）")
+    life_status = (
+        "urgent"
+        if death_low is None or death_low < 300_000
+        else "attention"
+        if (death_high and death_low and death_high >= death_low * 1.8) or death_low < 1_000_000
+        else "good"
+    )
+
+    # Pillar 4: Cashflow & Long-term Reserve
+    next_year = summary.get("next_year_premium")
+    peak_month = max(
+        schedule_rows, key=lambda r: float(r.get("amount") or 0), default=None
+    )
+    peak_amt = float(peak_month.get("amount") or 0) if peak_month else 0.0
+    cf_notes: list[str] = []
+    if peak_month and peak_amt > 0 and next_year and peak_amt / float(next_year) >= 0.5:
+        cf_notes.append(f"交费集中在 {peak_month['month']}（{_format_wan_clean(peak_amt)}）")
+    if survival_low and survival_low > 0:
+        cf_notes.append(f"原报告列示生存金责任 {_format_wan_clean(survival_low)}")
+    if wealth_policies:
+        cf_notes.append(f"含 {len(wealth_policies)} 张两全/年金类保单，建议核对领取节奏与归属")
+    if not cf_notes:
+        cf_notes.append("建议结合家庭年收入与未来 10 年交费计划定期复核")
+    cf_status = (
+        "attention"
+        if (peak_month and next_year and peak_amt / float(next_year) >= 0.7)
+        else "good"
+    )
+
+    four_pillars = [
+        {
+            "key": "critical",
+            "title": "大病 / 重疾防线",
+            "value": _format_wan_clean(ci_low),
+            "status": ci_status,
+            "statusLabel": {"urgent": "优先补齐", "attention": "建议提额/升级", "good": "已有基础"}[
+                ci_status
+            ],
+            "summary": "；".join(ci_notes[:2]),
+        },
+        {
+            "key": "medical",
+            "title": "看病 / 医疗防线",
+            "value": _format_wan_clean(med_low),
+            "status": med_status,
+            "statusLabel": {"urgent": "优先补齐", "attention": "关注续保/层级", "good": "已有基础"}[
+                med_status
+            ],
+            "summary": "；".join(med_notes[:2]),
+        },
+        {
+            "key": "life_accident",
+            "title": "身价 / 意外防线",
+            "value": life_value,
+            "status": life_status,
+            "statusLabel": {"urgent": "优先核对", "attention": "拆解真假身价", "good": "已有基础"}[
+                life_status
+            ],
+            "summary": "；".join(life_notes[:2]),
+        },
+        {
+            "key": "cashflow",
+            "title": "未来缴费 / 储备",
+            "value": f"年缴 {_format_wan_clean(next_year)}" if next_year is not None else "待核实",
+            "status": cf_status,
+            "statusLabel": {"attention": "缴费集中提醒", "good": "结构清晰"}[cf_status],
+            "summary": "；".join(cf_notes[:2]),
+        },
+    ]
+
+    # 2. Five-Dimension Actionable Gap & Service Findings
+    gap_findings: list[dict[str, Any]] = []
+
+    if death_low is not None and death_high is not None and death_high >= death_low * 1.8:
+        gap_findings.append(
+            {
+                "key": "life_illusion",
+                "priority": "P0",
+                "priorityLabel": "核心认知差",
+                "title": "身故保障拆解：疾病身故基础额与特定意外峰值落差大",
+                "clientSummary": (
+                    f"原报告身故最高显示 {_format_wan_clean(death_high)}，"
+                    "但其中包含航空/轨道等特定交通意外叠加；"
+                    f"真正发生疾病身故时的基础保额约为 {_format_wan_clean(death_low)}。"
+                ),
+                "clientAction": (
+                    "建议结合家庭房贷、负债与未来 5～10 年家庭生活开支，"
+                    "核对基础身故保障是否足够覆盖家庭责任。"
+                ),
+                "advisorAction": (
+                    "面谈时先用这组数据破除「已有几百万身价」的误解，"
+                    "对照家庭负债与收入责任评估定寿/终身寿险缺口。"
+                ),
+            }
+        )
+
+    if ci_low is None or ci_low < 500_000 or accelerated_ci or legacy_ci:
+        ci_detail_parts: list[str] = []
+        if ci_low is not None:
+            ci_detail_parts.append(f"当前重疾汇总保额 {_format_wan_clean(ci_low)}")
+        if accelerated_ci:
+            short_names = []
+            for item in accelerated_ci:
+                clean_name = item["product_name"].replace("提前给付重大疾病保险", "重疾")
+                short_names.append(clean_name[:14])
+            names = "、".join(dict.fromkeys(short_names))
+            ci_detail_parts.append(
+                f"且 {len(accelerated_ci)} 项为「提前给付型」（{names}），"
+                "赔付重疾后主险身故保额同步扣减"
+            )
+        if legacy_ci:
+            years = sorted(
+                {str(i["effective_date"])[:4] for i in legacy_ci if i.get("effective_date")}
+            )
+            ci_detail_parts.append(
+                f"含 {'/'.join(years)} 年投保的早年重疾条款，需核对轻中症与多次赔付范围"
+            )
+        gap_findings.append(
+            {
+                "key": "critical_gap",
+                "priority": "P0" if (ci_low is None or ci_low < 500_000) else "P1",
+                "priorityLabel": "重点缺口",
+                "title": "重疾保额、提前给付扣减与老条款升级空间",
+                "clientSummary": "；".join(ci_detail_parts) + "。",
+                "clientAction": (
+                    "建议按家庭年收入 3～5 倍评估大病康复与收入补偿需求，"
+                    "结合合同核对轻中症与多次赔付覆盖，适时补充独立给付重疾。"
+                ),
+                "advisorAction": (
+                    "按年收入 3～5 倍测算收入损失缺口，"
+                    "重点沟通独立给付或多次赔付的新规重疾补充方案。"
+                ),
+            }
+        )
+
+    if short_term_medical or med_policy_count >= 2 or not high_end_medical:
+        med_parts: list[str] = []
+        if med_policy_count >= 2:
+            med_parts.append(
+                f"名下医疗责任分散在 {med_policy_count} 张保单中，存在同类普通医疗重叠或衔接问题"
+            )
+        if short_term_medical:
+            exp_months = sorted(
+                {
+                    str(i["expiry_date"])[:7]
+                    for i in short_term_medical
+                    if i.get("expiry_date") and str(i["expiry_date"])[:4].isdigit()
+                }
+            )
+            month_hint = f"（满期集中在 {'、'.join(exp_months[:3])}）" if exp_months else ""
+            st_count = len({i["policy_number"] for i in short_term_medical})
+            med_parts.append(
+                f"含 {st_count} 张一年期医疗险{month_hint}，需核对是否保证续保及停售风险"
+            )
+        if not high_end_medical and medical_entries:
+            med_parts.append("目前以公立普通部为主，未见特需/国际部/中高端医疗层级")
+        if med_parts:
+            gap_findings.append(
+                {
+                    "key": "medical_upgrade",
+                    "priority": "P0" if short_term_medical else "P1",
+                    "priorityLabel": "续保与升级",
+                    "title": "医疗险续保稳定性、重复配置与就医层级升级",
+                    "clientSummary": "；".join(med_parts) + "。",
+                    "clientAction": (
+                        "建议逐单核对保证续保条款与免赔额，精简重复的一年期小额医疗，"
+                        "并结合就医体验需求评估长期保证续保或特需/中高端医疗。"
+                    ),
+                    "advisorAction": (
+                        "逐单核对保证续保条款与免赔额，帮客户去掉重复低效的短期医疗，"
+                        "切入长期保证续保或中高端医疗升级。"
+                    ),
+                }
+            )
+
+    if len(parent_owned) >= 2 and len(policies) > 0 and len(parent_owned) / len(policies) >= 0.4:
+        gap_findings.append(
+            {
+                "key": "applicant_control",
+                "priority": "P1",
+                "priorityLabel": "保单权属",
+                "title": f"{len(parent_owned)}/{len(policies)} 张保单由父母/他人投保，建议梳理权属",
+                "clientSummary": (
+                    f"有效保单中有 {len(parent_owned)} 张投保人为父母或他人"
+                    "（原件未披露其已交保费与现金价值），"
+                    "保单退保权、满期金领取权与投保人豁免均与投保人直接相关。"
+                ),
+                "clientAction": (
+                    "建议与家人核对老保单的缴费状态、满期领取归属及投保人变更需求，"
+                    "同时逐步完善由本人掌握控制权的核心保障。"
+                ),
+                "advisorAction": (
+                    "引导客户与家人梳理老保单归属与投保人变更安排，"
+                    "同时建立由本人掌握控制权的核心保障底座。"
+                ),
+            }
+        )
+
+    if self_legal_beneficiary or all_legal_beneficiary:
+        target_list = self_legal_beneficiary or all_legal_beneficiary
+        sample_names = "、".join(
+            f"{p.get('insurer') or ''} {p.get('policy_number')}"
+            for p in target_list[:3]
+        )
+        scope_label = "本人投保的" if self_legal_beneficiary else "有效保单中的"
+        gap_findings.append(
+            {
+                "key": "beneficiary_service",
+                "priority": "P1",
+                "priorityLabel": "保全服务",
+                "title": f"{len(target_list)} 张保单身故受益人为「法定」，建议改为「指定」",
+                "clientSummary": (
+                    f"{scope_label} {len(target_list)} 张保单（{sample_names}）"
+                    "身故受益人登记为「法定」，理赔时需所有法定继承人共同配合公证与领款，"
+                    "流程较繁琐。"
+                ),
+                "clientAction": (
+                    "建议及时通过保险公司官方渠道办理「指定身故受益人」保全变更，"
+                    "理赔流程更清晰顺畅（顾问可免费协助办理）。"
+                ),
+                "advisorAction": (
+                    "无压力面谈切入点：以「免费协助将法定受益人改为指定受益人」邀约见面，"
+                    "现场展开整份保单检视。"
+                ),
+            }
+        )
+
+    if peak_month and next_year and peak_amt / float(next_year) >= 0.7:
+        gap_findings.append(
+            {
+                "key": "cashflow_concentration",
+                "priority": "P2",
+                "priorityLabel": "现金流提醒",
+                "title": f"缴费高度集中在 {peak_month['month']}（{_format_wan_clean(peak_amt)}）",
+                "clientSummary": (
+                    f"未来一年预计待交 {_format_wan_clean(next_year)}，"
+                    f"其中超过 70% 集中在 {peak_month['month']} 扣款。"
+                ),
+                "clientAction": (
+                    f"建议在 {peak_month['month']} 前 30 天检查扣款银行卡余额；"
+                    "后续如新增配置，可错开该月平滑全年现金流。"
+                ),
+                "advisorAction": (
+                    f"提前 30 天提醒客户预留扣款账户资金；"
+                    f"后续新增配置时可错开 {peak_month['month']} 缴费高峰。"
+                ),
+            }
+        )
+
+    return {
+        "fourPillars": four_pillars,
+        "gapFindings": gap_findings,
+        "stats": {
+            "totalPolicies": len(policies),
+            "parentOwnedCount": len(parent_owned),
+            "selfLegalBeneficiaryCount": len(self_legal_beneficiary),
+            "shortTermMedicalCount": len({i["policy_number"] for i in short_term_medical}),
+            "acceleratedCriticalCount": len(accelerated_ci),
+            "legacyCriticalCount": len(legacy_ci),
+        },
+        "boundaryNote": (
+            "以上诊断仅基于原件已识别的客观保单数据与通用家庭保障检视维度，"
+            "不构成收益承诺或强制投保建议；具体保障范围、等待期、病房层级与理赔标准"
+            "请以正式保险合同原文为准。"
+        ),
+    }
+
+
 def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
     policies = [dict(policy) for policy in data.get("policies") or []]
     grouped: dict[str, list[dict[str, Any]]] = defaultdict(list)
@@ -626,25 +1086,39 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
         )
 
     insights = _build_insights(members, policies, summary, missing)
+    advisory = _build_advisory_diagnosis(policies, summary, schedule_rows)
     top_items = [
         {
-            "member": member["name"],
-            "priority": item["priority"],
-            "priorityLabel": item.get("priorityLabel")
-            or PRIORITY_LABELS.get(item["priority"], "再确认"),
-            "text": item["text"],
+            "member": finding["priorityLabel"],
+            "priority": finding["priority"],
+            "priorityLabel": finding["priorityLabel"],
+            "title": finding["title"],
+            "text": finding["clientSummary"],
+            "advisorAction": finding["advisorAction"],
         }
-        for member in insights["memberAttention"]
-        for item in member["items"]
+        for finding in advisory["gapFindings"]
     ]
-    rank_map = {"P0": 0, "P1": 1, "P2": 2}
-    top_items.sort(key=lambda entry: rank_map.get(entry["priority"], 9))
+    if len(top_items) < 3:
+        fallback_items = [
+            {
+                "member": member["name"],
+                "priority": item["priority"],
+                "priorityLabel": item.get("priorityLabel")
+                or PRIORITY_LABELS.get(item["priority"], "再确认"),
+                "text": item["text"],
+            }
+            for member in insights["memberAttention"]
+            for item in member["items"]
+        ]
+        rank_map = {"P0": 0, "P1": 1, "P2": 2}
+        fallback_items.sort(key=lambda entry: rank_map.get(entry["priority"], 9))
+        top_items.extend(fallback_items)
     sections = [
-        {"number": "一", "key": "overview", "title": "一页看懂与保单结构"},
+        {"number": "一", "key": "overview", "title": "一页看懂与四大保障全景"},
         {"number": "二", "key": "matrix", "title": "家庭成员 × 险种矩阵"},
         {"number": "三", "key": "cashflow", "title": "未来缴费与家庭现金流"},
-        {"number": "四", "key": "insights", "title": "家庭保障状况梳理与长期资金说明"},
-        {"number": "五", "key": "details", "title": "分类保单明细表"},
+        {"number": "四", "key": "insights", "title": "保障缺口诊断与长期资金说明"},
+        {"number": "五", "key": "details", "title": "分类保单明细表（含附加险）"},
         {"number": "六", "key": "appendix", "title": "附录：险种功能与核对说明"},
     ]
     return {
@@ -659,6 +1133,7 @@ def build_report_view(data: dict[str, Any]) -> dict[str, Any]:
         "allocationCards": allocation_cards,
         "rateContext": RATE_CONTEXT,
         "insights": insights,
+        "advisoryDiagnosis": advisory,
         "sections": sections,
         "executiveSummary": {
             "topItems": top_items[:3],

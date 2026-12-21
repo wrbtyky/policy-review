@@ -197,10 +197,52 @@ def _parse_summary(pages: list[str]) -> tuple[dict[str, Any], int]:
     )
 
 
+def _parse_riders_from_text(text: str) -> list[dict[str, Any]]:
+    blocks = list(re.finditer(r"(?:^|\n)\s*(?:主险|附加险)\s*", text))
+    riders: list[dict[str, Any]] = []
+    for index, block in enumerate(blocks):
+        kind = re.search(r"(主险|附加险)", block.group(0))
+        if not kind or kind.group(1) != "附加险":
+            continue
+        end = blocks[index + 1].start() if index + 1 < len(blocks) else len(text)
+        rider_text = text[block.start() : end]
+        rider_name = _first(r"(?:^|\n)\s*附加险\s*(.+?)(?:\s*※|\s+身故受益人|\n)", rider_text)
+        if not rider_name:
+            continue
+        riders.append(
+            {
+                "product_name": rider_name,
+                "category": _first(r"险种类别[：:]\s*([^\n•]+)", rider_text),
+                "effective_date": _first(r"生效日期[：:]\s*([^\s•\n]+)", rider_text),
+                "expiry_date": _first(r"满期日期[：:]\s*([^\s•\n]+)", rider_text),
+                "total_paid": _number(_first(r"已交保费[：:]\s*([\d,]+(?:\.\d+)?)", rider_text)),
+                "cash_value": _number(_first(r"现金价值[：:]\s*([\d,]+(?:\.\d+)?)", rider_text)),
+                "beneficiary_type": _first(r"身故受益人[：:\s]*(法定|指定)", rider_text),
+            }
+        )
+    return riders
+
+
+def _merge_riders(target: dict[str, Any], new_riders: list[dict[str, Any]]) -> None:
+    if not new_riders:
+        return
+    existing = list(target.get("riders") or [])
+    seen = {
+        (item.get("product_name"), item.get("effective_date"), item.get("expiry_date"))
+        for item in existing
+    }
+    for rider in new_riders:
+        key = (rider.get("product_name"), rider.get("effective_date"), rider.get("expiry_date"))
+        if key not in seen:
+            existing.append(rider)
+            seen.add(key)
+    target["riders"] = existing
+
+
 def _parse_policy_segment(
     segment: str, policy_number: str, insurer: str | None, page: int
 ) -> dict[str, Any]:
-    blocks = list(re.finditer(r"(?:^|\n)\s*(?:主险|附加险)\s+", segment))
+    blocks = list(re.finditer(r"(?:^|\n)\s*(?:主险|附加险)\s*", segment))
     if blocks:
         # 调用方已经把每张保单限制在自己的详情组内，第一块就是该保单的主险。
         detail = segment[blocks[0].start() :]
@@ -210,31 +252,12 @@ def _parse_policy_segment(
     product = _first(r"(?:^|\n)\s*主险\s+(.+?)(?:\s*※|\s+身故受益人|\n)", detail)
     main_or_rider = "主险" if re.search(r"(?:^|\n)\s*主险", detail) else None
     if not product:
-        product = _first(r"(?:^|\n)\s*附加险\s+(.+?)(?:\s*※|\n)", detail)
+        product = _first(r"(?:^|\n)\s*附加险\s*(.+?)(?:\s*※|\n)", detail)
         if product:
             main_or_rider = "附加险"
     effective = _first(r"生效日期[：:]\s*([^\s•\n]+)", detail)
     expiry = _first(r"满期日期[：:]\s*([^\s•\n]+)", detail)
-
-    riders: list[dict[str, Any]] = []
-    for index, block in enumerate(blocks):
-        kind = re.search(r"(主险|附加险)", block.group(0))
-        if not kind or kind.group(1) != "附加险":
-            continue
-        end = blocks[index + 1].start() if index + 1 < len(blocks) else len(segment)
-        rider_text = segment[block.start() : end]
-        rider_name = _first(r"(?:^|\n)\s*附加险\s+(.+?)(?:\s*※|\s+身故受益人|\n)", rider_text)
-        if not rider_name:
-            continue
-        riders.append(
-            {
-                "product_name": rider_name,
-                "category": _first(r"险种类别[：:]\s*([^\n•]+)", rider_text),
-                "effective_date": _first(r"生效日期[：:]\s*([^\s•\n]+)", rider_text),
-                "expiry_date": _first(r"满期日期[：:]\s*([^\s•\n]+)", rider_text),
-                "beneficiary_type": _first(r"身故受益人[：:\s]*(法定|指定)", rider_text),
-            }
-        )
+    riders = _parse_riders_from_text(segment)
 
     def money(label: str) -> float | None:
         return _number(_first(rf"{label}[：:]\s*([\d,]+(?:\.\d+)?)", detail))
@@ -266,16 +289,33 @@ def _parse_policy_segment(
 def _parse_policies(pages: list[str]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     policies: dict[str, dict[str, Any]] = {}
     issues: list[dict[str, Any]] = []
+    last_policy_number: str | None = None
+    in_appendix_one = False
     for page_index, text in enumerate(pages, start=1):
+        if re.search(r"附录二|附录三|保障责任精读|为家庭成员投保清单", text):
+            in_appendix_one = False
+            last_policy_number = None
         markers = list(POLICY_HEADER_RE.finditer(text))
         if not markers:
+            # 银保信附录一中，长保单的附加险经常顺延到下一页且不重复打印“保单号：”。
+            if in_appendix_one and last_policy_number and "附加险" in text:
+                continuation_riders = _parse_riders_from_text(text)
+                if continuation_riders and last_policy_number in policies:
+                    _merge_riders(policies[last_policy_number], continuation_riders)
             continue
 
+        in_appendix_one = True
         # 银保信详情页可能先连续列出多张保单号，再按相同顺序给出多个“个人/团体 + 主险”
         # 详情组。若直接按“本保单号到下一个保单号”切片，前几张会没有详情，最后一张还会
         # 错拿第一张的产品名称。只有组数与保单数完全一致时才按顺序绑定，避免静默错配。
         detail_groups = list(POLICY_DETAIL_GROUP_RE.finditer(text))
         layouts_match = len(detail_groups) == len(markers)
+        if layouts_match and last_policy_number and last_policy_number in policies:
+            leading_text = text[: detail_groups[0].start()]
+            if "附加险" in leading_text:
+                _merge_riders(
+                    policies[last_policy_number], _parse_riders_from_text(leading_text)
+                )
         if not layouts_match:
             issues.append(
                 {
@@ -314,6 +354,7 @@ def _parse_policies(pages: list[str]) -> tuple[list[dict[str, Any]], list[dict[s
             existing = policies.get(policy_number)
             if not existing or candidate["confidence"] > existing["confidence"]:
                 policies[policy_number] = candidate
+            last_policy_number = policy_number
 
     all_text = "\n".join(pages)
     ordered_numbers = list(dict.fromkeys(POLICY_NUMBER_RE.findall(all_text)))
@@ -421,7 +462,7 @@ def _parse_schedules(pages: list[str]) -> tuple[float | None, list[dict[str, Any
             detail_amounts = amounts[:-1]
             pairs = list(
                 re.finditer(
-                    rf"({POLICY_NUMBER_RE.pattern})\s+(?:[^\d\n*]{{1,40}}\s+)?"
+                    rf"({POLICY_NUMBER_RE.pattern})\s+(?:([^\d\n*]{{1,40}})\s+)?"
                     r"([\d,]+\.\d{2})",
                     block,
                 )
@@ -430,7 +471,7 @@ def _parse_schedules(pages: list[str]) -> tuple[float | None, list[dict[str, Any
                 bool(unique_numbers)
                 and len(detail_amounts) == len(unique_numbers)
                 and [pair.group(1) for pair in pairs] == unique_numbers
-                and [pair.group(2) for pair in pairs] == detail_amounts
+                and [pair.group(3) for pair in pairs] == detail_amounts
             )
             if not unique_numbers and amounts == ["0.00", "0.00"]:
                 complete = True
@@ -439,6 +480,7 @@ def _parse_schedules(pages: list[str]) -> tuple[float | None, list[dict[str, Any
                 line_items = [
                     {
                         "policy_number": policy_number,
+                        "insurer": (pair.group(2) or "").strip() or None,
                         "amount": _number(amount),
                         "source_page": (
                             int(re.findall(r"__PAGE_(\d+)__", block[: pair.start()])[-1])
@@ -518,6 +560,132 @@ def _parse_annual_premiums(pages: list[str]) -> tuple[float, float, list[dict[st
     return ten_year_total, future_total, list(deduplicated.values())
 
 
+def _reconcile_schedule_policy_aliases(
+    policies: list[dict[str, Any]],
+    schedules: list[dict[str, Any]],
+    summary: dict[str, Any],
+    issues: list[dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Reconcile schedule-only masked policy numbers (same insurer + last-4 suffix).
+
+    China Insurance IT reports occasionally mask the same policy with a different
+    prefix in the monthly payment memo (e.g. ``1286**9322``) versus the appendix
+    detail page (``C193**9322``). Only merge when the stub appears exclusively in
+    the schedule, matches a unique detailed policy by insurer + last-4 digits, and
+    reconciles against the overview policy count (or exact main+riders premium sum).
+    """
+    detailed = [
+        item for item in policies if item.get("product_name") and (item.get("source_pages") or [])
+    ]
+    if not detailed:
+        return policies, issues
+
+    schedule_meta: dict[str, dict[str, Any]] = {}
+    for row in schedules:
+        for item in row.get("line_items") or []:
+            number = item.get("policy_number")
+            if not number:
+                continue
+            entry = schedule_meta.setdefault(
+                number, {"insurers": set(), "amounts": [], "pages": set()}
+            )
+            if item.get("insurer"):
+                entry["insurers"].add(str(item["insurer"]).strip())
+            if item.get("amount") is not None:
+                entry["amounts"].append(float(item["amount"]))
+            if item.get("source_page"):
+                entry["pages"].add(int(item["source_page"]))
+
+    overview_count = summary.get("policy_count")
+    alias_map: dict[str, dict[str, Any]] = {}
+    for pol in policies:
+        if pol.get("product_name") or (pol.get("source_pages") or []):
+            continue
+        stub_no = pol.get("policy_number") or ""
+        if stub_no not in schedule_meta or len(stub_no) < 4:
+            continue
+        suffix = stub_no[-4:]
+        meta = schedule_meta[stub_no]
+        candidates = [
+            target
+            for target in detailed
+            if (target.get("policy_number") or "").endswith(suffix)
+            and (
+                not meta["insurers"]
+                or not target.get("insurer")
+                or target.get("insurer") in meta["insurers"]
+            )
+        ]
+        if len(candidates) != 1:
+            continue
+        target = candidates[0]
+        # Verify either overview count matches detailed count, or main+riders total_paid matches
+        target_sum = sum(
+            val
+            for val in [target.get("total_paid")]
+            + [r.get("total_paid") for r in (target.get("riders") or [])]
+            if isinstance(val, (int, float))
+        )
+        amount_matches = any(abs(target_sum - amt) <= 0.02 for amt in meta["amounts"] if target_sum)
+        count_matches = overview_count is not None and len(detailed) == int(overview_count)
+        if not (count_matches or amount_matches):
+            continue
+        alias_map[stub_no] = target
+
+    if not alias_map:
+        return policies, issues
+
+    for stub_no, target in alias_map.items():
+        aliases = list(target.get("aliases") or [])
+        if stub_no not in aliases:
+            aliases.append(stub_no)
+        target["aliases"] = aliases
+
+    for row in schedules:
+        updated_numbers = []
+        for number in row.get("policy_numbers") or []:
+            mapped = alias_map.get(number)
+            updated_numbers.append(mapped["policy_number"] if mapped else number)
+        row["policy_numbers"] = list(dict.fromkeys(updated_numbers))
+        for item in row.get("line_items") or []:
+            number = item.get("policy_number")
+            mapped = alias_map.get(number) if number else None
+            if mapped:
+                item["source_policy_number"] = number
+                item["policy_number"] = mapped["policy_number"]
+
+    reconciled_policies = [
+        item for item in policies if item.get("policy_number") not in alias_map
+    ]
+    reconciled_issues = [
+        item
+        for item in issues
+        if not (
+            item.get("code") == "POLICY_DETAIL_INCOMPLETE"
+            and item.get("policy_number") in alias_map
+        )
+    ]
+    for stub_no, target in alias_map.items():
+        target_no = target["policy_number"]
+        insurer = target.get("insurer") or ""
+        memo_pages = sorted(schedule_meta.get(stub_no, {}).get("pages") or [])
+        detail_pages = target.get("source_pages") or []
+        reconciled_issues.append(
+            {
+                "code": "POLICY_ALIAS_RECONCILED",
+                "severity": "info",
+                "resolved": True,
+                "policy_number": target_no,
+                "source_pages": sorted(set(memo_pages + detail_pages)),
+                "message": (
+                    f"月度交费备忘录中的保单号 {stub_no} 与详情页"
+                    f"「{insurer} {target_no}」同尾号且件数一致，已自动合并归属。"
+                ),
+            }
+        )
+    return reconciled_policies, reconciled_issues
+
+
 def parse_pdf(path: Path, password: str, source_file_id: str = "source-1") -> ParsedReport:
     reader = _reader(path, password)
     pages = _extract_pages(path, password, reader)
@@ -571,12 +739,15 @@ def parse_pdf(path: Path, password: str, source_file_id: str = "source-1") -> Pa
             policy["field_evidence"] = evidence
     summary["coverage"] = _parse_coverage(pages)
     reported_next_year_premium, schedules = _parse_schedules(pages)
+    policies, issues = _reconcile_schedule_policy_aliases(
+        policies, schedules, summary, issues
+    )
     policies_by_number = {item["policy_number"]: item for item in policies}
     for schedule in schedules:
         schedule["source_file_id"] = source_file_id
         for line_item in schedule.get("line_items") or []:
             policy = policies_by_number.get(line_item.get("policy_number")) or {}
-            line_item["insurer"] = policy.get("insurer")
+            line_item["insurer"] = policy.get("insurer") or line_item.get("insurer")
             line_item["product_name"] = policy.get("product_name")
             line_item["source_file_id"] = source_file_id
     reconciliation = build_reconciliation(reported_next_year_premium, schedules)

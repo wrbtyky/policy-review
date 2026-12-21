@@ -262,3 +262,150 @@ def test_parse_summary_skips_intro_page_mentioning_policy_count_prose() -> None:
     assert summary["cash_value"] == 600.0
     assert summary["dividends"] == 0.0
     assert summary["account_value"] == 0.0
+
+
+def test_continuation_riders_and_schedule_alias_reconciliation() -> None:
+    from app.parser import _parse_policies, _reconcile_schedule_policy_aliases
+
+    pages = [
+        (
+            "保单号：C193**9322 友邦保险\n"
+            "个人\n主险 友邦示例终身寿险 ※ 身故受益人 法定\n"
+            "• 被保人：本人 • 投保人：本人\n"
+            "• 险种类别：人寿-终身寿险\n"
+            "• 生效日期：2025-09-14 • 满期日期：终身\n"
+            "• 已交保费：7,770.00 • 现金价值：292.11\n"
+        ),
+        (
+            "附加险友邦附加示例提前给付重大疾病保险 ※ 身故受益人 法定\n"
+            "• 被保人：本人 • 投保人：本人\n"
+            "• 险种类别：健康-疾病保险\n"
+            "• 生效日期：2025-09-14 • 满期日期：终身\n"
+            "• 已交保费：5,670.00 • 现金价值：292.11\n"
+        ),
+        "附录二为家庭成员投保清单\n月度交费备忘录 1286**9322 友邦保险 13,440.00",
+    ]
+    policies, issues = _parse_policies(pages)
+    assert len(policies) == 2
+    main_policy = next(p for p in policies if p["policy_number"] == "C193**9322")
+    assert len(main_policy["riders"]) == 1
+    assert main_policy["riders"][0]["total_paid"] == 5670.0
+
+    schedules = [
+        {
+            "month": "2026年9月",
+            "amount": 13440.0,
+            "policy_numbers": ["1286**9322"],
+            "line_items": [
+                {
+                    "policy_number": "1286**9322",
+                    "insurer": "友邦保险",
+                    "amount": 13440.0,
+                    "source_page": 3,
+                }
+            ],
+        }
+    ]
+    reconciled_policies, reconciled_issues = _reconcile_schedule_policy_aliases(
+        policies, schedules, {"policy_count": 1}, issues
+    )
+    assert len(reconciled_policies) == 1
+    assert reconciled_policies[0]["policy_number"] == "C193**9322"
+    assert reconciled_policies[0]["aliases"] == ["1286**9322"]
+    assert schedules[0]["policy_numbers"] == ["C193**9322"]
+    assert any(i["code"] == "POLICY_ALIAS_RECONCILED" for i in reconciled_issues)
+    assert not any(i["code"] == "POLICY_DETAIL_INCOMPLETE" for i in reconciled_issues)
+
+
+def test_advisory_diagnosis_surfaces_five_dimensions_deterministically() -> None:
+    from app.report_view import build_report_view
+
+    view = build_report_view(
+        {
+            "summary": {
+                "report_date": "2026-03-19",
+                "policy_count": 3,
+                "total_paid": 15800.0,
+                "cash_value": 600.0,
+                "next_year_premium": 14600.0,
+                "coverage": {
+                    "death": "820,000.00-6,410,000.00*",
+                    "critical_illness": "450,000.00",
+                    "medical": "4,050,000.00",
+                    "survival": "1,070,000.00",
+                    "waiver": "是",
+                },
+            },
+            "policies": [
+                {
+                    "policy_number": "P100**1111",
+                    "insurer": "示例人寿",
+                    "product_name": "示例两全保险",
+                    "category": "人寿-两全保险",
+                    "applicant": "父母-*甲",
+                    "insured": "本人",
+                    "effective_date": "2015-05-01",
+                    "expiry_date": "2065-05-01",
+                    "beneficiary_type": "指定",
+                    "riders": [
+                        {
+                            "product_name": "示例附加提前给付重大疾病保险",
+                            "category": "健康-疾病保险",
+                            "effective_date": "2015-05-01",
+                            "expiry_date": "终身",
+                        }
+                    ],
+                },
+                {
+                    "policy_number": "P200**2222",
+                    "insurer": "示例健康",
+                    "product_name": "示例住院医疗保险",
+                    "category": "健康-医疗保险",
+                    "applicant": "父母-*乙",
+                    "insured": "本人",
+                    "effective_date": "2025-04-01",
+                    "expiry_date": "2026-03-31",
+                    "beneficiary_type": "法定",
+                    "riders": [],
+                },
+                {
+                    "policy_number": "C300**3333",
+                    "insurer": "友邦保险",
+                    "product_name": "示例终身寿险",
+                    "category": "人寿-终身寿险",
+                    "applicant": "本人",
+                    "insured": "本人",
+                    "effective_date": "2025-09-14",
+                    "expiry_date": "终身",
+                    "beneficiary_type": "法定",
+                    "riders": [
+                        {
+                            "product_name": "示例百万医疗保险",
+                            "category": "健康-医疗保险",
+                            "effective_date": "2025-09-14",
+                            "expiry_date": "2026-09-13",
+                        }
+                    ],
+                },
+            ],
+            "schedules": [
+                {"month": "2026年9月", "amount": 14600.0, "policy_numbers": ["C300**3333"]}
+            ],
+            "issues": [],
+        }
+    )
+    diag = view["advisoryDiagnosis"]
+    assert len(diag["fourPillars"]) == 4
+    keys = {item["key"] for item in diag["gapFindings"]}
+    assert {
+        "life_illusion",
+        "critical_gap",
+        "medical_upgrade",
+        "applicant_control",
+        "beneficiary_service",
+        "cashflow_concentration",
+    }.issubset(keys)
+    for finding in diag["gapFindings"]:
+        assert finding["clientSummary"]
+        assert finding["clientAction"]
+        assert finding["advisorAction"]

@@ -4,6 +4,7 @@ import base64
 import io
 import json
 import os
+from html import escape
 from pathlib import Path
 from typing import Any
 
@@ -258,9 +259,97 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
             ]
         )
     )
-    story.extend([role_table, Spacer(1, 7 * mm)])
+    story.extend([role_table, Spacer(1, 6 * mm)])
 
     view = data["view"]
+    advisory = view.get("advisoryDiagnosis") or {}
+    four_pillars = advisory.get("fourPillars") or []
+    gap_findings = advisory.get("gapFindings") or []
+    if four_pillars:
+        story.append(Paragraph("一页看懂 · 四大保障全景", h2))
+        pillar_rows = []
+        for row_start in range(0, len(four_pillars), 2):
+            row_cells = []
+            for pillar in four_pillars[row_start : row_start + 2]:
+                status_hex = {
+                    "urgent": "#B42318",
+                    "attention": "#B54708",
+                    "good": "#027A48",
+                }.get(pillar.get("status", "good"), "#1E3A5F")
+                p_title = escape(str(pillar.get("title") or ""))
+                p_label = escape(str(pillar.get("statusLabel") or ""))
+                p_value = escape(str(pillar.get("value") or "待核实"))
+                p_summary = escape(str(pillar.get("summary") or ""))
+                cell_html = (
+                    f"<b>{p_title}</b>  <font color='{status_hex}'>[{p_label}]</font><br/>"
+                    f"<font size='13' color='#1E3A5F'><b>{p_value}</b></font><br/>"
+                    f"<font size='8.5' color='#475467'>{p_summary}</font>"
+                )
+                row_cells.append(Paragraph(cell_html, body))
+            while len(row_cells) < 2:
+                row_cells.append(Paragraph("", body))
+            pillar_rows.append(row_cells)
+        pillar_table = Table(pillar_rows, colWidths=[86 * mm, 86 * mm])
+        pillar_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.white),
+                    ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#CBD5E1")),
+                    ("INNERGRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#E2E8F0")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 7),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
+                ]
+            )
+        )
+        story.extend([pillar_table, Spacer(1, 5 * mm)])
+
+    if gap_findings:
+        story.append(Paragraph("本次检视重点发现与优化方向", h2))
+        gap_rows = [
+            [
+                Paragraph("优先级", table_inverse),
+                Paragraph("重点发现与优化建议", table_inverse),
+            ]
+        ]
+        for finding in gap_findings:
+            tag = f"<b>{escape(str(finding.get('priorityLabel') or '重点核对'))}</b>"
+            f_title = escape(str(finding.get("title") or ""))
+            f_summary = escape(str(finding.get("clientSummary") or ""))
+            f_action = escape(str(finding.get("clientAction") or ""))
+            detail_html = (
+                f"<b>{f_title}</b><br/>"
+                f"{f_summary}<br/>"
+                f"<font color='#1D4ED8'>建议动作：{f_action}</font>"
+            )
+            gap_rows.append([Paragraph(tag, table_body), Paragraph(detail_html, body)])
+        gap_table = Table(gap_rows, colWidths=[28 * mm, 144 * mm], repeatRows=1)
+        gap_table.setStyle(
+            TableStyle(
+                [
+                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A5F")),
+                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PAPER]),
+                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
+                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
+                    ("ALIGN", (0, 0), (0, -1), "CENTER"),
+                    ("TOPPADDING", (0, 0), (-1, -1), 6),
+                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
+                ]
+            )
+        )
+        story.extend(
+            [
+                gap_table,
+                Spacer(1, 3 * mm),
+                Paragraph(escape(str(advisory.get("boundaryNote") or "")), tiny),
+                Spacer(1, 6 * mm),
+            ]
+        )
+
     story.extend([Paragraph("一、家庭与险种结构", h2), Paragraph(view["classificationNote"], tiny)])
     category_rows = [
         [
@@ -1728,7 +1817,7 @@ def render_summary_png(review: Review, profile: AgentProfile | None = None) -> b
     width = 1080
     margin = 48
     content_width = width - margin * 2
-    image = Image.new("RGB", (width, 4600), COLORS["paper"])
+    image = Image.new("RGB", (width, 7200), COLORS["paper"])
     draw = ImageDraw.Draw(image)
 
     draw.rectangle((0, 0, width, 285), fill=COLORS["ink"])
@@ -1776,8 +1865,74 @@ def render_summary_png(review: Review, profile: AgentProfile | None = None) -> b
         draw.text((x + 22, y + 60), val, font=section_font, fill=COLORS["ink"])
     y += 160
 
-    top_items = view.get("executiveSummary", {}).get("topItems") or []
-    draw.text((margin, y), "一、建议先核对的重点事项", font=section_font, fill=COLORS["ink"])
+    advisory = view.get("advisoryDiagnosis") or {}
+    four_pillars = advisory.get("fourPillars") or []
+    gap_findings = advisory.get("gapFindings") or []
+
+    if four_pillars:
+        draw.text((margin, y), "一、四大保障全景（一眼看懂）", font=section_font, fill=COLORS["ink"])
+        draw.rectangle((margin, y + 42, margin + 88, y + 46), fill=COLORS["brass"])
+        y += 66
+        pillar_palette = {
+            "urgent": (SEMANTIC_COLORS["attention"], SEMANTIC_COLORS["attentionBg"]),
+            "attention": (SEMANTIC_COLORS["pending"], SEMANTIC_COLORS["pendingBg"]),
+            "good": (SEMANTIC_COLORS["confirmed"], SEMANTIC_COLORS["confirmedBg"]),
+        }
+        pw = (content_width - gap) // 2
+        for row_idx in range(0, len(four_pillars), 2):
+            pair = four_pillars[row_idx : row_idx + 2]
+            wrapped_pair = [
+                _wrap_pixels(draw, str(p.get("summary") or ""), tiny_font, pw - 40, 4)
+                for p in pair
+            ]
+            max_lines = max((len(lines) for lines in wrapped_pair), default=2)
+            card_h = 128 + max_lines * 28
+            for col_idx, (pillar, lines) in enumerate(zip(pair, wrapped_pair, strict=True)):
+                x = margin + col_idx * (pw + gap)
+                fg, bg = pillar_palette.get(
+                    str(pillar.get("status") or "good"),
+                    (COLORS["ink"], SEMANTIC_COLORS["unseenBg"]),
+                )
+                draw.rounded_rectangle(
+                    (x, y, x + pw, y + card_h),
+                    radius=14,
+                    fill="#FFFFFF",
+                    outline=COLORS["border"],
+                    width=2,
+                )
+                draw.text(
+                    (x + 20, y + 18),
+                    str(pillar.get("title") or ""),
+                    font=small_font,
+                    fill=COLORS["muted"],
+                )
+                badge = str(pillar.get("statusLabel") or "")
+                bw = int(draw.textlength(badge, font=tiny_font)) + 24
+                draw.rounded_rectangle(
+                    (x + pw - bw - 18, y + 16, x + pw - 18, y + 48), radius=8, fill=bg
+                )
+                draw.text((x + pw - bw - 6, y + 21), badge, font=tiny_font, fill=fg)
+                draw.text(
+                    (x + 20, y + 58),
+                    str(pillar.get("value") or "待核实"),
+                    font=section_font,
+                    fill=COLORS["ink"],
+                )
+                for l_idx, line in enumerate(lines):
+                    draw.text(
+                        (x + 20, y + 108 + l_idx * 28),
+                        line,
+                        font=tiny_font,
+                        fill="#475467",
+                    )
+            y += card_h + 16
+        y += 14
+
+    top_items = gap_findings or (view.get("executiveSummary", {}).get("topItems") or [])
+    section_two_title = (
+        "二、本次检视重点发现与优化方向" if four_pillars else "一、建议先核对的重点事项"
+    )
+    draw.text((margin, y), section_two_title, font=section_font, fill=COLORS["ink"])
     draw.rectangle((margin, y + 42, margin + 88, y + 46), fill=COLORS["brass"])
     y += 66
     priority_palette = {
@@ -1791,15 +1946,25 @@ def render_summary_png(review: Review, profile: AgentProfile | None = None) -> b
                 "member": "家庭整体",
                 "priority": "P2",
                 "priorityLabel": "后续留意",
-                "text": "请对照保险合同定期复核成员保障与续保日期。",
+                "title": "定期复核成员保障与续保日期",
+                "clientSummary": "请对照保险合同定期复核成员保障与续保日期。",
             }
         ]
-    for item in top_items[:3]:
+    for item in top_items[:5]:
         fg, bg = priority_palette.get(
             item.get("priority", "P1"), (COLORS["ink"], SEMANTIC_COLORS["unseenBg"])
         )
-        lines = _wrap_pixels(draw, item.get("text", ""), small_font, content_width - 56, 3)
-        card_h = 74 + len(lines) * 32
+        badge_text = str(item.get("priorityLabel") or "先核对")
+        headline = str(item.get("title") or item.get("member") or "重点核对")
+        summary_text = str(item.get("clientSummary") or item.get("text") or "")
+        action_text = str(item.get("clientAction") or "")
+        sum_lines = _wrap_pixels(draw, summary_text, small_font, content_width - 48, 4)
+        act_lines = (
+            _wrap_pixels(draw, f"建议：{action_text}", tiny_font, content_width - 48, 3)
+            if action_text
+            else []
+        )
+        card_h = 74 + len(sum_lines) * 32 + (len(act_lines) * 28 + 12 if act_lines else 0) + 12
         draw.rounded_rectangle(
             (margin, y, width - margin, y + card_h),
             radius=14,
@@ -1807,27 +1972,31 @@ def render_summary_png(review: Review, profile: AgentProfile | None = None) -> b
             outline=COLORS["border"],
             width=2,
         )
+        bw = max(110, int(draw.textlength(badge_text, font=tiny_font)) + 28)
         draw.rounded_rectangle(
-            (margin + 22, y + 20, margin + 128, y + 54), radius=8, fill=bg
+            (margin + 22, y + 20, margin + 22 + bw, y + 54), radius=8, fill=bg
         )
+        draw.text((margin + 36, y + 25), badge_text, font=tiny_font, fill=fg)
         draw.text(
-            (margin + 36, y + 25),
-            str(item.get("priorityLabel") or "先核对"),
-            font=tiny_font,
-            fill=fg,
-        )
-        draw.text(
-            (margin + 144, y + 23),
-            str(item.get("member") or "本人"),
+            (margin + 36 + bw, y + 23),
+            headline[:26],
             font=body_font,
             fill=COLORS["ink"],
         )
-        for line_idx, line in enumerate(lines):
-            draw.text((margin + 24, y + 66 + line_idx * 32), line, font=small_font, fill="#344054")
+        cur_y = y + 66
+        for line in sum_lines:
+            draw.text((margin + 24, cur_y), line, font=small_font, fill="#344054")
+            cur_y += 32
+        if act_lines:
+            cur_y += 6
+            for line in act_lines:
+                draw.text((margin + 24, cur_y), line, font=tiny_font, fill=COLORS["inkSoft"])
+                cur_y += 28
         y += card_h + 16
 
-    y += 20
-    draw.text((margin, y), "二、家庭成员 × 险种矩阵", font=section_font, fill=COLORS["ink"])
+    y += 18
+    matrix_title = "三、家庭成员 × 险种矩阵" if four_pillars else "二、家庭成员 × 险种矩阵"
+    draw.text((margin, y), matrix_title, font=section_font, fill=COLORS["ink"])
     draw.rectangle((margin, y + 42, margin + 88, y + 46), fill=COLORS["brass"])
     y += 66
     keys = view["matrixCategoryKeys"]
