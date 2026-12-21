@@ -73,10 +73,21 @@ def _evidence(file_id: str, page: int, section: str, raw: str) -> dict[str, Any]
     }
 
 
+def _candidate_passwords(password: str) -> list[str]:
+    candidates: list[str] = [password]
+    stripped = password.strip()
+    if stripped not in candidates:
+        candidates.append(stripped)
+    if "" not in candidates:
+        candidates.append("")
+    return candidates
+
+
 def _reader(path: Path, password: str) -> PdfReader:
     reader = PdfReader(str(path))
-    if reader.is_encrypted and not reader.decrypt(password):
-        raise PDFPasswordError("PDF 密码错误")
+    if reader.is_encrypted:
+        if not any(reader.decrypt(candidate) for candidate in _candidate_passwords(password)):
+            raise PDFPasswordError("PDF 密码错误")
     return reader
 
 
@@ -108,7 +119,9 @@ def _extract_pages(path: Path, password: str, reader: PdfReader) -> ExtractedPag
         return pages
     try:
         with fitz.open(path) as document:
-            if document.needs_pass and not document.authenticate(password):
+            if document.needs_pass and not any(
+                document.authenticate(candidate) for candidate in _candidate_passwords(password)
+            ):
                 raise PDFPasswordError("PDF 密码错误")
             languages = os.getenv("APP_OCR_LANGUAGES", "chi_sim+eng")
             ocr_page_limit = int(os.getenv("APP_MAX_OCR_PAGES", "60"))

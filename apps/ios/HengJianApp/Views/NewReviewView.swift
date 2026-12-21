@@ -282,7 +282,12 @@ struct NewReviewView: View {
             passwords.removeAll()
         }
         do {
-            let initial = try await session.api.unlockReviewJob(jobId: jobId, passwords: passwords)
+            let fileIds = activeJob?.files.map(\.id) ?? Array(passwords.keys)
+            var payloadPasswords: [String: String] = [:]
+            for fileId in fileIds {
+                payloadPasswords[fileId] = passwords[fileId] ?? ""
+            }
+            let initial = try await session.api.unlockReviewJob(jobId: jobId, passwords: payloadPasswords)
             jobStatus = initial
             await pollUntilFinished(jobId: jobId)
         } catch HJAPIError.unauthorized {

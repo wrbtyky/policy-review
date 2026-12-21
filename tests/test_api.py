@@ -238,3 +238,61 @@ def test_upload_requires_current_consent() -> None:
         )
         assert upload.status_code == 428
         assert "声明" in upload.json()["detail"]
+
+
+def test_owner_locked_pdf_unlocks_with_empty_or_omitted_or_nonempty_password(tmp_path) -> None:
+    """Owner-only PDFs (no open password) unlock with omitted, blank, or non-empty passwords."""
+    from app.parser import PDFPasswordError, _reader
+    from pypdf import PdfWriter
+
+    owner_only_path = tmp_path / "owner_only.pdf"
+    writer = PdfWriter()
+    writer.add_blank_page(width=200, height=200)
+    writer.encrypt(user_password="", owner_password="owner-edit-lock-only")
+    with owner_only_path.open("wb") as handle:
+        writer.write(handle)
+
+    assert len(_reader(owner_only_path, "").pages) == 1
+    assert len(_reader(owner_only_path, "some-typed-password").pages) == 1
+
+    user_locked_path = tmp_path / "user_locked.pdf"
+    writer2 = PdfWriter()
+    writer2.add_blank_page(width=200, height=200)
+    writer2.encrypt(user_password="correct-123", owner_password="owner-456")
+    with user_locked_path.open("wb") as handle:
+        writer2.write(handle)
+
+    assert len(_reader(user_locked_path, "correct-123").pages) == 1
+    assert len(_reader(user_locked_path, " correct-123 ").pages) == 1
+    with pytest.raises(PDFPasswordError):
+        _reader(user_locked_path, "wrong-password")
+    with pytest.raises(PDFPasswordError):
+        _reader(user_locked_path, "")
+
+    with TestClient(app) as client:
+        with owner_only_path.open("rb") as source:
+            upload = client.post(
+                "/api/v1/review-jobs",
+                headers={"X-Policy-Review-Consent": "privacy-v4"},
+                files=[("files", ("owner-only.pdf", source, "application/pdf"))],
+            )
+        assert upload.status_code == 200, upload.text
+        job = upload.json()
+        # Omitted file key (e.g. untouched SecureField on iOS) must default to empty password.
+        unlock = client.post(
+            f"/api/v1/review-jobs/{job['id']}/unlock",
+            json={"passwords": {}},
+        )
+        assert unlock.status_code == 200, unlock.text
+        # Unknown file IDs must still be rejected.
+        with owner_only_path.open("rb") as source:
+            upload2 = client.post(
+                "/api/v1/review-jobs",
+                headers={"X-Policy-Review-Consent": "privacy-v4"},
+                files=[("files", ("owner-only-2.pdf", source, "application/pdf"))],
+            )
+        bad_unlock = client.post(
+            f"/api/v1/review-jobs/{upload2.json()['id']}/unlock",
+            json={"passwords": {"unknown-file": ""}},
+        )
+        assert bad_unlock.status_code == 400

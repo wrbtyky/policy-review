@@ -1249,8 +1249,13 @@ def unlock_review_job(
     if not job:
         raise HTTPException(status_code=404, detail="任务不存在")
     expected = {item["id"] for item in job.files_json}
-    if set(payload.passwords) != expected:
-        raise HTTPException(status_code=400, detail="请为每份 PDF 提供密码")
+    unknown = set(payload.passwords) - expected
+    if unknown:
+        raise HTTPException(status_code=400, detail="包含未知的 PDF 文件标识")
+    normalized_passwords = {
+        file_id: payload.passwords.get(file_id, "")
+        for file_id in expected
+    }
     claimed = db.execute(
         update(ReviewJob)
         .where(
@@ -1263,7 +1268,7 @@ def unlock_review_job(
     db.commit()
     if claimed != 1:
         raise HTTPException(status_code=409, detail="任务正在处理或已经完成，请勿重复提交")
-    background.add_task(_run_job, job.id, dict(payload.passwords))
+    background.add_task(_run_job, job.id, normalized_passwords)
     current = db.get(ReviewJob, job.id)
     assert current is not None
     return current
