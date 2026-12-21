@@ -229,3 +229,36 @@ def test_merge_reports_rejects_any_report_without_reliable_customer_name(
 
     with pytest.raises(ValueError, match="未识别出可靠客户姓名"):
         merge_reports([first, second])
+
+
+def test_parse_summary_skips_intro_page_mentioning_policy_count_prose() -> None:
+    from app.parser import _parse_summary
+
+    pages = [
+        "客户姓名：测试样例\n生成日期：2026-03-19",
+        "报告概览\n保单概览：展示您持有的保单整体情况，包括有效保单件数、累计已交保费、现金价值等信息。",
+        "保障小贴士",
+        "目录\n01 保单概览",
+        (
+            "您的保单\n保单概览\n"
+            "9件\n有效保单件数\n"
+            "0件\n仅作为投保人\n"
+            "6件\n仅作为被保人\n"
+            "3件\n作为投保人和被保人\n"
+            "1.58万元\n累计已交保费\n"
+            "现金价值 0.06万元\n"
+            "累计红利 0.00万元\n"
+            "账户价值 0.00万元\n"
+            "2026-03-19 09:23:02"
+        ),
+    ]
+    summary, overview_page = _parse_summary(pages)
+    assert overview_page == 5
+    assert summary["policy_count"] == 9
+    assert summary["applicant_only"] == 0
+    assert summary["insured_only"] == 6
+    assert summary["applicant_and_insured"] == 3
+    assert summary["total_paid"] == 15800.0
+    assert summary["cash_value"] == 600.0
+    assert summary["dividends"] == 0.0
+    assert summary["account_value"] == 0.0

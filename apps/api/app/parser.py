@@ -152,7 +152,15 @@ def _extract_pages(path: Path, password: str, reader: PdfReader) -> ExtractedPag
 
 
 def _parse_summary(pages: list[str]) -> tuple[dict[str, Any], int]:
-    overview_index = next((index for index, text in enumerate(pages) if "有效保单件数" in text), -1)
+    overview_index = next(
+        (index for index, text in enumerate(pages) if re.search(r"\d+件\s*有效保单件数", text)),
+        -1,
+    )
+    if overview_index < 0:
+        overview_index = next(
+            (index for index, text in enumerate(pages) if "有效保单件数" in text),
+            -1,
+        )
     if overview_index < 0:
         raise UnsupportedReportError("未识别到中国银保信保单概览")
     text = pages[overview_index]

@@ -1570,10 +1570,19 @@ def confirm_review(
     reconciliation = review.summary_json.get("premium_reconciliation") or {}
     if review.schema_version >= 2 and reconciliation.get("requires_confirmation"):
         raise HTTPException(status_code=409, detail="未来一年缴费差异尚未选择正式采用口径")
-    if any(
-        item.get("severity") != "info" and not item.get("resolved") for item in review.issues_json
-    ):
-        raise HTTPException(status_code=409, detail="仍有问题未确认，不能发布")
+    unresolved_count = sum(
+        1
+        for item in review.issues_json
+        if item.get("severity") != "info" and not item.get("resolved")
+    )
+    if unresolved_count:
+        raise HTTPException(
+            status_code=409,
+            detail=(
+                f"仍有 {unresolved_count} 项问题未确认，"
+                "请向下滑动至「重点核对提示」逐项点「已核对」后再发布"
+            ),
+        )
     review.status = "confirmed"
     review.snapshot_id = review.snapshot_id or str(uuid4())
     review.revision += 1

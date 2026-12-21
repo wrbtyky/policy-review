@@ -458,8 +458,11 @@ struct ReviewDetailView: View {
                     } label: {
                         Label("第 \(firstPage) 页", systemImage: "doc.viewfinder")
                             .font(.caption.weight(.semibold))
+                            .lineLimit(1)
+                            .fixedSize()
                     }
                     .buttonStyle(.bordered)
+                    .fixedSize()
                 }
                 Button {
                     editingPolicyIndex = index
