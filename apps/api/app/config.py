@@ -114,6 +114,7 @@ class Settings:
     ocr_page_timeout_seconds: int = 30
     max_parse_concurrency: int = 2
     allow_self_registration: bool = False
+    apple_client_ids: tuple[str, ...] = ()
 
     @property
     def ai_enabled(self) -> bool:
@@ -328,6 +329,11 @@ def get_settings() -> Settings:
         ocr_page_timeout_seconds=int(os.getenv("APP_OCR_PAGE_TIMEOUT_SECONDS", "30")),
         max_parse_concurrency=int(os.getenv("APP_MAX_PARSE_CONCURRENCY", "2")),
         allow_self_registration=_bool("APP_ALLOW_SELF_REGISTRATION", False),
+        apple_client_ids=tuple(
+            item.strip()
+            for item in os.getenv("APP_APPLE_CLIENT_IDS", "").split(",")
+            if item.strip()
+        ),
     )
     settings.validate_connector_isolation()
     return settings

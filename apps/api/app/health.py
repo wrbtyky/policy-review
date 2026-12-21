@@ -10,7 +10,7 @@ from .config import Settings
 from .models import WorkerHeartbeat
 
 MAINTENANCE_SERVICE = "maintenance"
-EXPECTED_SCHEMA_REVISION = "0006_service_loop_v1"
+EXPECTED_SCHEMA_REVISION = "0007_apple_sign_in"
 
 
 def _schema_is_current(db: Session, settings: Settings) -> bool:
@@ -30,6 +30,7 @@ def _schema_is_current(db: Session, settings: Settings) -> bool:
         "login_rate_limits": {"bucket_key", "attempts", "window_started_at"},
         "policy_deadlines": {"id", "account_id", "customer_id", "due_date", "status"},
         "clause_references": {"id", "account_id", "clause_code", "product_name"},
+        "user_accounts": {"id", "username", "apple_sub", "role", "is_active"},
     }
     for table, columns in required_columns.items():
         if not schema.has_table(table):

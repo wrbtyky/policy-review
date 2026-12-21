@@ -18,6 +18,7 @@ struct AccountSettingsView: View {
                 Section("当前账号") {
                     LabeledContent("显示姓名", value: account.displayName)
                     LabeledContent("账号名", value: "@\(account.username)")
+                    LabeledContent("登录方式", value: account.isAppleAccount ? "Apple 账号" : "账号密码")
                     LabeledContent("角色", value: account.isAdmin ? "管理员" : "独立账号")
                     LabeledContent("服务版本", value: "v\(session.serverVersion)")
                     NavigationLink {
@@ -37,7 +38,7 @@ struct AccountSettingsView: View {
                 Text("开启后，切回应用时需验证面容 ID 或设备密码；切入后台时始终自动模糊遮挡客户保单内容。")
             }
 
-            if session.account?.isAdmin != true {
+            if session.account?.isAdmin != true && session.account?.isAppleAccount != true {
                 Section("修改登录密码") {
                     SecureField("当前密码", text: $currentPassword)
                         .textContentType(.password)

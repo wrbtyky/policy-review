@@ -8,14 +8,17 @@ public struct AuthAccount: Codable, Sendable, Equatable, Identifiable {
     public let displayName: String
     public let role: String
     public let hermesConnected: Bool
+    public let authProvider: String?
 
     public var isAdmin: Bool { role == "admin" }
+    public var isAppleAccount: Bool { authProvider == "apple" }
 }
 
 public struct AuthStatusResponse: Codable, Sendable, Equatable {
     public let authDisabled: Bool
     public let totpRequired: Bool
     public let selfRegistrationEnabled: Bool?
+    public let appleSignInEnabled: Bool?
     public let authenticated: Bool
     public let account: AuthAccount?
 }
@@ -27,6 +30,7 @@ public struct AuthSessionResponse: Codable, Sendable, Equatable {
     public let tokenType: String?
     public let expiresAt: String?
     public let recoveryKey: String?
+    public let isNewAccount: Bool?
 }
 
 public struct AppMetaResponse: Codable, Sendable, Equatable {

@@ -122,6 +122,35 @@ public actor HJAPIClient {
         return response
     }
 
+    public func signInWithApple(
+        identityToken: String,
+        nonce: String? = nil,
+        displayName: String? = nil
+    ) async throws -> AuthSessionResponse {
+        struct Body: Encodable {
+            let identity_token: String
+            let nonce: String?
+            let display_name: String?
+            let return_token: Bool
+        }
+        let cleanedName = displayName?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let body = Body(
+            identity_token: identityToken,
+            nonce: nonce,
+            display_name: cleanedName?.isEmpty == true ? nil : cleanedName,
+            return_token: true
+        )
+        let response: AuthSessionResponse = try await request(
+            path: "/api/v1/auth/apple",
+            method: "POST",
+            jsonBody: body
+        )
+        if let token = response.accessToken {
+            try tokenStore.saveToken(token)
+        }
+        return response
+    }
+
     public func logout() async {
         defer { tokenStore.clearToken() }
         struct Empty: Decodable {}

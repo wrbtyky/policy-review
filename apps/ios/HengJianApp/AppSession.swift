@@ -17,6 +17,7 @@ final class AppSession {
     var isAuthenticated = false
     var account: AuthAccount?
     var selfRegistrationEnabled = true
+    var appleSignInEnabled = true
     var totpRequired = false
     var pendingRecoveryKey: String?
     var serverVersion: String = "1.0.1"
@@ -56,6 +57,7 @@ final class AppSession {
         do {
             let status = try await api.authStatus()
             selfRegistrationEnabled = status.selfRegistrationEnabled ?? true
+            appleSignInEnabled = status.appleSignInEnabled ?? true
             totpRequired = status.totpRequired
             isAuthenticated = status.authenticated
             account = status.account
@@ -92,6 +94,22 @@ final class AppSession {
         )
         account = response.account
         pendingRecoveryKey = response.recoveryKey
+        isAuthenticated = true
+        isAppLocked = false
+    }
+
+    func signInWithApple(
+        identityToken: String,
+        nonce: String?,
+        displayName: String?
+    ) async throws {
+        let response = try await api.signInWithApple(
+            identityToken: identityToken,
+            nonce: nonce,
+            displayName: displayName
+        )
+        account = response.account
+        pendingRecoveryKey = nil
         isAuthenticated = true
         isAppLocked = false
     }

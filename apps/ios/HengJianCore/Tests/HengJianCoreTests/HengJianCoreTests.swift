@@ -123,3 +123,44 @@ actor MockTransport: HTTPTransport {
     )
     #expect(updated.revision == 2)
 }
+
+@Test func signInWithAppleStoresBearerTokenAndSendsNonce() async throws {
+    let store = InMemoryTokenStore()
+    let applePayload = """
+    {
+      "ok": true,
+      "isNewAccount": true,
+      "account": {
+        "id": "acct-apple-1",
+        "username": "apple_1234567890abcdef",
+        "displayName": "林顾问",
+        "role": "tester",
+        "hermesConnected": false,
+        "authProvider": "apple"
+      },
+      "accessToken": "apple.bearer.token",
+      "tokenType": "Bearer",
+      "expiresAt": "2026-12-28T00:00:00+00:00"
+    }
+    """.data(using: .utf8)!
+
+    let transport = MockTransport { req in
+        #expect(req.httpMethod == "POST")
+        #expect(req.url?.path == "/api/v1/auth/apple")
+        let body = String(data: req.httpBody ?? Data(), encoding: .utf8) ?? ""
+        #expect(body.contains("dummy.apple.jwt.token"))
+        #expect(body.contains("nonce-abc-123"))
+        #expect(body.contains("林顾问"))
+        return (200, applePayload)
+    }
+
+    let client = HJAPIClient(tokenStore: store, transport: transport)
+    let session = try await client.signInWithApple(
+        identityToken: "dummy.apple.jwt.token",
+        nonce: "nonce-abc-123",
+        displayName: "林顾问"
+    )
+    #expect(session.account.isAppleAccount == true)
+    #expect(session.isNewAccount == true)
+    #expect(store.loadToken() == "apple.bearer.token")
+}

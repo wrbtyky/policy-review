@@ -29,7 +29,7 @@ EXPECTED_TABLES = {
     "user_accounts",
     "worker_heartbeats",
 }
-EXPECTED_REVISION = "0006_service_loop_v1"
+EXPECTED_REVISION = "0007_apple_sign_in"
 
 
 def test_health_expected_schema_revision_matches_alembic_head() -> None:

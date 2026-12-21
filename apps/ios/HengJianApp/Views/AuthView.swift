@@ -1,4 +1,7 @@
+import AuthenticationServices
+import CryptoKit
 import HengJianCore
+import Security
 import SwiftUI
 
 struct AuthView: View {
@@ -17,6 +20,7 @@ struct AuthView: View {
     @State private var totp = ""
     @State private var agreedToTerms = false
     @State private var isSubmitting = false
+    @State private var currentAppleNonce: String?
     @State private var errorMessage: String?
 
     var body: some View {
@@ -39,6 +43,41 @@ struct AuthView: View {
                         .foregroundStyle(HJColors.inkSecondary)
                 }
                 .padding(.top, 28)
+
+                if session.appleSignInEnabled {
+                    VStack(spacing: 10) {
+                        SignInWithAppleButton(.continue) { request in
+                            let rawNonce = Self.randomNonceString()
+                            currentAppleNonce = rawNonce
+                            request.requestedScopes = [.fullName]
+                            request.nonce = Self.sha256Hex(rawNonce)
+                        } onCompletion: { result in
+                            Task { await handleAppleSignIn(result) }
+                        }
+                        .signInWithAppleButtonStyle(.black)
+                        .frame(height: 50)
+                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
+                        .disabled(isSubmitting)
+
+                        Text("使用 Apple 账号一键登录即表示同意《衡见隐私政策》与免责声明")
+                            .font(.caption2)
+                            .foregroundStyle(HJColors.inkMuted)
+                            .multilineTextAlignment(.center)
+                    }
+
+                    HStack(spacing: 12) {
+                        Rectangle()
+                            .fill(HJColors.border)
+                            .frame(height: 1)
+                        Text("或使用账号密码")
+                            .font(.caption)
+                            .foregroundStyle(HJColors.inkMuted)
+                        Rectangle()
+                            .fill(HJColors.border)
+                            .frame(height: 1)
+                    }
+                    .padding(.vertical, 2)
+                }
 
                 if session.selfRegistrationEnabled {
                     Picker("账号操作", selection: $mode) {
@@ -216,6 +255,77 @@ struct AuthView: View {
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    private func handleAppleSignIn(_ result: Result<ASAuthorization, Error>) async {
+        errorMessage = nil
+        switch result {
+        case .failure(let error):
+            if let authError = error as? ASAuthorizationError, authError.code == .canceled {
+                currentAppleNonce = nil
+                return
+            }
+            currentAppleNonce = nil
+            errorMessage = "Apple 授权未完成：\(error.localizedDescription)"
+        case .success(let authorization):
+            guard let credential = authorization.credential as? ASAuthorizationAppleIDCredential,
+                  let tokenData = credential.identityToken,
+                  let identityToken = String(data: tokenData, encoding: .utf8)
+            else {
+                currentAppleNonce = nil
+                errorMessage = "未能获取有效的 Apple 登录凭证，请重试"
+                return
+            }
+            let nonce = currentAppleNonce
+            currentAppleNonce = nil
+            let fullName = Self.formattedFullName(credential.fullName)
+
+            isSubmitting = true
+            defer { isSubmitting = false }
+            do {
+                try await session.signInWithApple(
+                    identityToken: identityToken,
+                    nonce: nonce,
+                    displayName: fullName
+                )
+            } catch {
+                errorMessage = error.localizedDescription
+            }
+        }
+    }
+
+    private static func formattedFullName(_ components: PersonNameComponents?) -> String? {
+        guard let components else { return nil }
+        let family = components.familyName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let given = components.givenName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let combined = "\(family)\(given)".trimmingCharacters(in: .whitespacesAndNewlines)
+        return combined.isEmpty ? nil : combined
+    }
+
+    private static func randomNonceString(length: Int = 32) -> String {
+        let charset = Array("0123456789ABCDEFGHIJKLMNOPQRSTUVXYZabcdefghijklmnopqrstuvwxyz-._")
+        var result = ""
+        result.reserveCapacity(length)
+        var remaining = length
+        while remaining > 0 {
+            var bytes = [UInt8](repeating: 0, count: 16)
+            let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+            if status != errSecSuccess {
+                return UUID().uuidString.replacingOccurrences(of: "-", with: "")
+            }
+            for byte in bytes where remaining > 0 {
+                if Int(byte) < charset.count {
+                    result.append(charset[Int(byte)])
+                    remaining -= 1
+                }
+            }
+        }
+        return result
+    }
+
+    private static func sha256Hex(_ input: String) -> String {
+        let digest = SHA256.hash(data: Data(input.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
     }
 }
 

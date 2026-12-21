@@ -300,6 +300,13 @@ class SelfSignupRequest(BaseModel):
     return_token: bool = True
 
 
+class AppleSignInRequest(BaseModel):
+    identity_token: str = Field(min_length=32, max_length=8192)
+    nonce: str | None = Field(default=None, min_length=8, max_length=256)
+    display_name: str | None = Field(default=None, max_length=120)
+    return_token: bool = True
+
+
 class InvitationCreate(BaseModel):
     label: str | None = Field(default=None, max_length=120)
     expires_in_days: int = Field(default=7, ge=1, le=30)

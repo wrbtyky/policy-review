@@ -39,6 +39,7 @@ from .ai_service import (
     session_answer,
     update_session_answer,
 )
+from .apple_auth import AppleAuthError, verify_apple_identity_token
 from .auth import (
     COOKIE_NAME,
     AdminPrincipal,
@@ -93,6 +94,7 @@ from .schemas import (
     AIAnalysisResponse,
     AIAnswer,
     AILicenseActivate,
+    AppleSignInRequest,
     CustomerCandidateQuery,
     CustomerLinkCreate,
     CustomerResponse,
@@ -343,6 +345,7 @@ def auth_status(
         "authDisabled": config.auth_disabled,
         "totpRequired": bool(config.totp_secret),
         "selfRegistrationEnabled": config.allow_self_registration,
+        "appleSignInEnabled": bool(config.apple_client_ids),
         "authenticated": authenticated,
         "account": (
             _account_payload(db.get(UserAccount, principal.account_id), config)
@@ -433,6 +436,7 @@ def _account_payload(account: UserAccount, config: Settings) -> dict:
         "displayName": account.display_name,
         "role": account.role,
         "hermesConnected": connector_configured(config, account),
+        "authProvider": "apple" if account.apple_sub else "password",
     }
 
 
@@ -593,6 +597,130 @@ def auth_signup(
         "ok": True,
         "account": _account_payload(account, config),
         "recoveryKey": recovery_key,
+    }
+    if payload.return_token:
+        result["accessToken"] = token
+        result["tokenType"] = "Bearer"
+        result["expiresAt"] = expires_at.isoformat()
+    return result
+
+
+@app.post("/api/v1/auth/apple")
+def auth_apple(
+    payload: AppleSignInRequest,
+    response: Response,
+    request: Request,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    if not config.apple_client_ids:
+        raise HTTPException(status_code=403, detail="当前未启用 Apple 账号登录")
+
+    client_ip = request.client.host if request.client else "unknown"
+    bucket_key = f"apple:{client_ip}"
+    now = datetime.now(UTC)
+    db_bucket = db.get(LoginRateLimit, bucket_key)
+    if db_bucket is not None:
+        window_start = _as_utc(db_bucket.window_started_at)
+        if (now - window_start).total_seconds() > LOGIN_WINDOW_SECONDS:
+            db.delete(db_bucket)
+            db.commit()
+            db_bucket = None
+        elif db_bucket.attempts >= LOGIN_ACCOUNT_MAX_FAILURES:
+            raise HTTPException(status_code=429, detail="Apple 登录尝试过于频繁，请稍后再试")
+
+    try:
+        claims = verify_apple_identity_token(
+            payload.identity_token,
+            allowed_audiences=config.apple_client_ids,
+            raw_nonce=payload.nonce,
+        )
+    except AppleAuthError as exc:
+        if db_bucket is None:
+            db.add(
+                LoginRateLimit(
+                    bucket_key=bucket_key,
+                    attempts=1,
+                    window_started_at=now,
+                    updated_at=now,
+                )
+            )
+        else:
+            db_bucket.attempts += 1
+            db_bucket.updated_at = now
+        db.commit()
+        raise HTTPException(status_code=401, detail=str(exc)) from exc
+
+    if db_bucket is not None:
+        db.delete(db_bucket)
+
+    account = db.query(UserAccount).filter_by(apple_sub=claims.sub).one_or_none()
+    is_new_account = False
+    if account is not None:
+        if not account.is_active or account.deleted_at is not None:
+            raise HTTPException(status_code=403, detail="该账号已停用，请联系管理员")
+        account.last_login_at = now
+        db.add(
+            AuditEvent(
+                account_id=account.id,
+                event_type="account.apple_login",
+                actor=account.username,
+                entity_id=account.id,
+                payload_json={},
+            )
+        )
+        db.commit()
+        db.refresh(account)
+    else:
+        is_new_account = True
+        sub_digest = hashlib.sha256(claims.sub.encode("utf-8")).hexdigest()[:16]
+        candidate_username = f"apple_{sub_digest}"
+        if db.query(UserAccount).filter_by(username=candidate_username).first() is not None:
+            candidate_username = f"apple_{secrets.token_hex(8)}"
+        clean_name = (payload.display_name or "").strip()[:120] or "Apple 用户"
+        account = UserAccount(
+            username=candidate_username,
+            display_name=clean_name,
+            password_hash=hash_password(secrets.token_urlsafe(36)),
+            recovery_key_hash=None,
+            apple_sub=claims.sub,
+            role="tester",
+            is_active=True,
+            hermes_connector_key=None,
+            last_login_at=now,
+        )
+        db.add(account)
+        try:
+            db.flush()
+        except IntegrityError:
+            db.rollback()
+            account = db.query(UserAccount).filter_by(apple_sub=claims.sub).one_or_none()
+            if account is None or not account.is_active or account.deleted_at is not None:
+                raise HTTPException(
+                    status_code=409, detail="Apple 账号初始化冲突，请重试"
+                ) from None
+            is_new_account = False
+            account.last_login_at = now
+        if is_new_account:
+            db.add(
+                AuditEvent(
+                    account_id=account.id,
+                    event_type="account.apple_registered",
+                    actor=account.username,
+                    entity_id=account.id,
+                    payload_json={},
+                )
+            )
+        db.commit()
+        db.refresh(account)
+
+    token, expires_at = issue_session(
+        account, response, config, return_token=payload.return_token
+    )
+    result: dict = {
+        "ok": True,
+        "account": _account_payload(account, config),
+        "isNewAccount": is_new_account,
     }
     if payload.return_token:
         result["accessToken"] = token
@@ -847,6 +975,11 @@ def auth_change_password(
             detail="管理员密码由服务器 APP_ADMIN_PASSWORD 管理，请在服务器修改",
         )
     account = db.get(UserAccount, principal.account_id)
+    if account and account.apple_sub:
+        raise HTTPException(
+            status_code=400,
+            detail="Apple 账号登录无需在本应用设置密码，请在设备「Apple 账号」中管理安全设置",
+        )
     if not account or not verify_password(payload.current_password, account.password_hash):
         raise HTTPException(status_code=401, detail="当前密码错误")
     account.password_hash = hash_password(payload.new_password)
@@ -1790,6 +1923,7 @@ def _request_account_deletion(
     now = datetime.now(UTC)
     account.is_active = False
     account.session_version += 1
+    account.apple_sub = None
     account.deletion_requested_at = account.deletion_requested_at or now
     upload_cleanup = expire_account_review_jobs(db, account.id, config)
     jobs = [
