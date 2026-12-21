@@ -497,3 +497,55 @@ def test_stale_sync_without_external_id_is_retryable(monkeypatch) -> None:
         assert resp.status_code == 200
         assert resp.json()["status"] == "synced"
         assert resp.json()["external_review_id"] == "review_recovered_01"
+
+
+def test_delete_review_is_tenant_scoped_and_cleans_orphan_customer() -> None:
+    with TestClient(app) as client:
+        db = SessionLocal()
+        try:
+            other_account = UserAccount(
+                id="other-account-del",
+                username="other_tester_del",
+                display_name="其他测试员",
+                role="tester",
+                password_hash=hash_password("OtherPass123!"),
+                is_active=True,
+            )
+            db.add(other_account)
+            db.flush()
+            owned_customer = Customer(name="自删客户", account_id=LEGACY_ADMIN_ID)
+            other_customer = Customer(name="他租户客户", account_id=other_account.id)
+            db.add_all([owned_customer, other_customer])
+            db.flush()
+            owned_review = Review(
+                customer_id=owned_customer.id,
+                status="draft",
+                summary_json={"customer_name": "自删客户", "policy_count": 0},
+                policies_json=[],
+                schedules_json=[],
+                issues_json=[],
+            )
+            other_review = Review(
+                customer_id=other_customer.id,
+                status="draft",
+                summary_json={"customer_name": "他租户客户", "policy_count": 0},
+                policies_json=[],
+                schedules_json=[],
+                issues_json=[],
+            )
+            db.add_all([owned_review, other_review])
+            db.commit()
+            owned_id, other_id, owned_cid = owned_review.id, other_review.id, owned_customer.id
+        finally:
+            db.close()
+
+        assert client.delete(f"/api/v1/reviews/{other_id}").status_code == 404
+        assert client.delete(f"/api/v1/reviews/{owned_id}").status_code == 204
+        assert client.get(f"/api/v1/reviews/{owned_id}").status_code == 404
+
+    db = SessionLocal()
+    try:
+        assert db.get(Customer, owned_cid) is None
+        assert db.get(Review, other_id) is not None
+    finally:
+        db.close()

@@ -6,6 +6,7 @@ import hmac
 import logging
 import re
 import secrets
+import shutil
 import time
 from collections import defaultdict
 from contextlib import asynccontextmanager, suppress
@@ -81,6 +82,7 @@ from .models import (
     DeletionJob,
     IntegrationLink,
     LoginRateLimit,
+    PolicyDeadline,
     Review,
     ReviewJob,
     SyncAttempt,
@@ -1314,6 +1316,59 @@ def get_review(review_id: str, principal: AuthPrincipal, db: Session = Depends(g
     if not review:
         raise HTTPException(status_code=404, detail="检视不存在")
     return serialize_review(review)
+
+
+@app.delete(
+    "/api/v1/reviews/{review_id}",
+    status_code=204,
+    dependencies=[Depends(require_auth)],
+)
+def delete_review(
+    review_id: str,
+    actor: AuthActor,
+    principal: AuthPrincipal,
+    db: Session = Depends(get_db),
+    config: Settings = Depends(get_settings),
+):
+    review = _owned_review(db, review_id, principal, for_update=True)
+    if not review:
+        raise HTTPException(status_code=404, detail="检视不存在")
+    customer = review.customer
+    customer_id = review.customer_id
+    temp_root = config.temp_dir.resolve()
+    for job in (
+        db.query(ReviewJob)
+        .filter_by(account_id=principal.account_id, review_id=review.id)
+        .all()
+    ):
+        if job.temp_dir:
+            with suppress(OSError, ValueError):
+                target_dir = Path(job.temp_dir).resolve()
+                if target_dir.is_relative_to(temp_root) and target_dir != temp_root:
+                    shutil.rmtree(target_dir, ignore_errors=True)
+        db.delete(job)
+    db.query(SyncAttempt).filter_by(review_id=review.id).delete()
+    db.query(PolicyDeadline).filter_by(review_id=review.id).delete()
+    db.delete(review)
+    db.flush()
+    remaining = (
+        db.query(Review)
+        .filter_by(customer_id=customer_id)
+        .count()
+    )
+    if remaining == 0 and customer is not None:
+        db.delete(customer)
+    db.add(
+        AuditEvent(
+            account_id=principal.account_id,
+            event_type="review.deleted",
+            actor=actor,
+            entity_id=review_id,
+            payload_json={"customer_id": customer_id, "customer_removed": remaining == 0},
+        )
+    )
+    db.commit()
+    return Response(status_code=204)
 
 
 def _owned_review(

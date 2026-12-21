@@ -10,6 +10,8 @@ struct CustomersListView: View {
     @State private var isLoading = false
     @State private var errorMessage: String?
     @State private var navigationPath: [String] = []
+    @State private var pendingDeleteItem: ReviewListItem?
+    @State private var deleteErrorMessage: String?
 
     var filteredReviews: [ReviewListItem] {
         let trimmed = searchText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -46,6 +48,13 @@ struct CustomersListView: View {
                         NavigationLink(value: item.id) {
                             ReviewRowCard(item: item)
                         }
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) {
+                                pendingDeleteItem = item
+                            } label: {
+                                Label("删除", systemImage: "trash")
+                            }
+                        }
                     }
                     .listStyle(.insetGrouped)
                     .refreshable {
@@ -68,6 +77,37 @@ struct CustomersListView: View {
             }
             .navigationDestination(for: String.self) { reviewId in
                 ReviewDetailView(reviewId: reviewId)
+            }
+            .confirmationDialog(
+                "确认删除这条检视记录？",
+                isPresented: Binding(
+                    get: { pendingDeleteItem != nil },
+                    set: { if !$0 { pendingDeleteItem = nil } }
+                ),
+                titleVisibility: .visible
+            ) {
+                Button("删除记录", role: .destructive) {
+                    if let target = pendingDeleteItem {
+                        pendingDeleteItem = nil
+                        Task { await deleteReview(target) }
+                    }
+                }
+                Button("取消", role: .cancel) {
+                    pendingDeleteItem = nil
+                }
+            } message: {
+                Text("删除「\(pendingDeleteItem?.customerName ?? "该客户")」的检视记录后不可恢复，如需查看请重新上传 PDF。")
+            }
+            .alert(
+                "删除失败",
+                isPresented: Binding(
+                    get: { deleteErrorMessage != nil },
+                    set: { if !$0 { deleteErrorMessage = nil } }
+                )
+            ) {
+                Button("知道了", role: .cancel) { deleteErrorMessage = nil }
+            } message: {
+                Text(deleteErrorMessage ?? "")
             }
             .task {
                 if let id = initialReviewId {
@@ -95,6 +135,17 @@ struct CustomersListView: View {
             await session.handleUnauthorized()
         } catch {
             errorMessage = error.localizedDescription
+        }
+    }
+
+    private func deleteReview(_ item: ReviewListItem) async {
+        do {
+            try await session.api.deleteReview(id: item.id)
+            reviews.removeAll { $0.id == item.id }
+        } catch HJAPIError.unauthorized {
+            await session.handleUnauthorized()
+        } catch {
+            deleteErrorMessage = error.localizedDescription
         }
     }
 }

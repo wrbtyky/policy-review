@@ -313,6 +313,13 @@ public actor HJAPIClient {
         try await request(path: "/api/v1/review-jobs/\(jobId)", method: "GET")
     }
 
+    public func deleteReview(id: String) async throws {
+        _ = try await rawRequest(
+            path: "/api/v1/reviews/\(id)",
+            method: "DELETE"
+        )
+    }
+
     // MARK: - Exports
 
     public func exportReview(

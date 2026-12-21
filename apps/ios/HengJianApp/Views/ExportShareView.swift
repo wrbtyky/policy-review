@@ -128,8 +128,8 @@ struct ExportShareView: View {
             let displayName = safeName.isEmpty ? "客户" : safeName
             let formatLabel: String = switch selectedFormat {
             case .pdf: "保单检视报告"
-            case .summaryPng: "保单检视摘要"
-            case .png: "保单检视长图"
+            case .summaryPNG: "保单检视摘要"
+            case .longPNG: "保单检视长图"
             case .html: "保单检视离线版"
             }
             let reportDate = (review.summary.reportDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
