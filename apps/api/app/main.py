@@ -4,6 +4,7 @@ import asyncio
 import hashlib
 import hmac
 import logging
+import re
 import secrets
 import time
 from collections import defaultdict
@@ -12,6 +13,7 @@ from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from threading import Lock, Semaphore
+from urllib.parse import quote
 from uuid import uuid4
 
 from fastapi import (
@@ -1778,13 +1780,13 @@ def export_review(
     profile = db.query(AgentProfile).filter_by(account_id=principal.account_id).one_or_none()
     if payload.format == "pdf":
         content = render_pdf(review, profile, payload.password)
-        media_type, suffix = "application/pdf", "pdf"
+        media_type, suffix, label = "application/pdf", "pdf", "保单检视报告"
     elif payload.format == "png":
         content = render_long_png(review, profile)
-        media_type, suffix = "image/png", "png"
+        media_type, suffix, label = "image/png", "png", "保单检视长图"
     elif payload.format == "summary_png":
         content = render_summary_png(review, profile)
-        media_type, suffix = "image/png", "summary.png"
+        media_type, suffix, label = "image/png", "png", "保单检视摘要"
     else:
         if not payload.password:
             raise HTTPException(status_code=400, detail="离线 HTML 必须设置至少 8 位密码")
@@ -1792,7 +1794,7 @@ def export_review(
             content = render_encrypted_html(review, profile, payload.password)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
-        media_type, suffix = "text/html; charset=utf-8", "html"
+        media_type, suffix, label = "text/html; charset=utf-8", "html", "保单检视离线版"
     db.add(
         AuditEvent(
             account_id=principal.account_id,
@@ -1803,10 +1805,21 @@ def export_review(
         )
     )
     db.commit()
+    raw_name = (review.customer.name if review.customer else "") or ""
+    clean_name = re.sub(r'[\\/:*?"<>|\s]+', "", raw_name).strip("_-") or "客户"
+    report_date = str((review.summary_json or {}).get("report_date") or "").strip()
+    date_part = f"-{report_date}" if re.fullmatch(r"\d{4}-\d{2}-\d{2}", report_date) else ""
+    utf8_filename = f"衡见{label}-{clean_name}{date_part}.{suffix}"
+    ascii_filename = f"policy-review{date_part}.{suffix}"
     return Response(
         content=content,
         media_type=media_type,
-        headers={"Content-Disposition": f'attachment; filename="policy-review.{suffix}"'},
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="{ascii_filename}"; '
+                f"filename*=UTF-8''{quote(utf8_filename)}"
+            )
+        },
     )
 
 

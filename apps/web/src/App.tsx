@@ -554,15 +554,25 @@ export default function App() {
       if (!blob.size) throw new Error("服务器返回了空文件，请查看 API 日志");
 
       const url = URL.createObjectURL(blob);
-      const safeName = active.customer_name.replace(/[\\/:*?"<>|]/g, "_");
+      const safeName = active.customer_name.replace(/[\\/:*?"<>|\s]+/g, "").replace(/^[-_]+|[-_]+$/g, "") || "客户";
+      const reportDate = active.summary?.report_date && /^\d{4}-\d{2}-\d{2}$/.test(active.summary.report_date)
+        ? `-${active.summary.report_date}`
+        : "";
       if (previewWindow) {
         previewWindow.location.href = url;
       } else {
         const anchor = document.createElement("a");
         anchor.href = url;
-        anchor.download = format === "summary_png"
-          ? `${safeName}-保单速览.png`
-          : `${safeName}-保单检视.${format}`;
+        const formatLabel =
+          format === "summary_png"
+            ? "保单检视摘要"
+            : format === "png"
+              ? "保单检视长图"
+              : format === "html"
+                ? "保单检视离线版"
+                : "保单检视报告";
+        const ext = format === "summary_png" ? "png" : format;
+        anchor.download = `衡见${formatLabel}-${safeName}${reportDate}.${ext}`;
         anchor.style.display = "none";
         document.body.appendChild(anchor);
         anchor.click();

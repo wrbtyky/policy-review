@@ -20,10 +20,9 @@ from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import mm
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFError, TTFont
+from reportlab.pdfgen import canvas as rl_canvas
 from reportlab.platypus import (
-    Image as ReportLabImage,
-)
-from reportlab.platypus import (
+    Flowable,
     KeepTogether,
     LongTable,
     PageBreak,
@@ -32,6 +31,9 @@ from reportlab.platypus import (
     Spacer,
     Table,
     TableStyle,
+)
+from reportlab.platypus import (
+    Image as ReportLabImage,
 )
 
 from .ai_service import approved_analysis
@@ -51,43 +53,109 @@ PAPER = colors.HexColor(COLORS["paper"])
 INK = colors.HexColor(COLORS["ink"])
 MUTED = colors.HexColor(COLORS["muted"])
 
+# Unified Private-Wealth × Apple Editorial Palette for PDF
+PDF_INK = colors.HexColor("#1D1D1F")
+PDF_TEXT = colors.HexColor("#2C2C2E")
+PDF_SECONDARY = colors.HexColor("#515154")
+PDF_MUTED = colors.HexColor("#787880")
+PDF_BLUE = colors.HexColor("#0066CC")
+PDF_BLUE_SOFT = colors.HexColor("#F0F6FC")
+PDF_BLUE_BORDER = colors.HexColor("#CBE0F7")
+PDF_SURFACE = colors.HexColor("#F5F5F7")
+PDF_SURFACE_ALT = colors.HexColor("#FAFAFC")
+PDF_BORDER = colors.HexColor("#E5E5EA")
+PDF_RULE = colors.HexColor("#D2D2D7")
 
-def _font_candidates() -> list[Path]:
-    configured = os.getenv("APP_CJK_FONT")
+_STATUS_PALETTE: dict[str, tuple[str, str, str]] = {
+    "urgent": ("#DC2626", "#FEF2F2", "#B42318"),
+    "attention": ("#D97706", "#FFFBEB", "#B45309"),
+    "service": ("#2563EB", "#EFF6FF", "#1D4ED8"),
+    "good": ("#059669", "#ECFDF5", "#047857"),
+}
+
+
+def _repo_font_dir() -> Path:
+    return Path(__file__).resolve().parent / "fonts"
+
+
+def _font_candidates(bold: bool = False) -> list[Path]:
+    env_key = "APP_CJK_BOLD_FONT" if bold else "APP_CJK_FONT"
+    configured = os.getenv(env_key)
+    repo_fonts = _repo_font_dir()
+    if bold:
+        return [
+            Path(configured) if configured else Path("__missing__"),
+            Path("/opt/policy-review/fonts/NotoSansSC-Bold.ttf"),
+            repo_fonts / "NotoSansSC-Bold.ttf",
+            Path("/tmp/noto_ttf_build/NotoSansSC-Bold.ttf"),
+            Path(r"C:\Windows\Fonts\msyhbd.ttc"),
+            Path("/System/Library/Fonts/STHeiti Medium.ttc"),
+            Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"),
+            Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Bold.ttc"),
+        ]
     return [
         Path(configured) if configured else Path("__missing__"),
+        Path("/opt/policy-review/fonts/NotoSansSC-Regular.ttf"),
+        repo_fonts / "NotoSansSC-Regular.ttf",
+        Path("/tmp/noto_ttf_build/NotoSansSC-Regular.ttf"),
         Path(r"C:\Windows\Fonts\msyh.ttc"),
         Path(r"C:\Windows\Fonts\simhei.ttf"),
+        Path("/System/Library/Fonts/STHeiti Light.ttc"),
+        Path("/System/Library/Fonts/STHeiti Medium.ttc"),
         Path("/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
         Path("/usr/share/fonts/truetype/noto/NotoSansCJK-Regular.ttc"),
         Path("/usr/share/fonts/truetype/wqy/wqy-zenhei.ttc"),
-        Path("/System/Library/Fonts/STHeiti Medium.ttc"),
-        Path("/System/Library/Fonts/STHeiti Light.ttc"),
         Path("/System/Library/Fonts/Supplemental/Songti.ttc"),
     ]
 
 
-def _font_path() -> Path:
-    path = next((candidate for candidate in _font_candidates() if candidate.exists()), None)
+def _font_path(bold: bool = False) -> Path:
+    path = next((candidate for candidate in _font_candidates(bold) if candidate.exists()), None)
+    if not path and bold:
+        path = next((candidate for candidate in _font_candidates(False) if candidate.exists()), None)
     if not path:
         raise RuntimeError("缺少中文字体，请设置 APP_CJK_FONT")
     return path
 
 
-def _register_pdf_font() -> str:
-    name = "PolicyReviewCJK"
-    if name not in pdfmetrics.getRegisteredFontNames():
-        for candidate in _font_candidates():
+def _register_pdf_fonts() -> tuple[str, str]:
+    reg_name = "PolicyReviewCJK"
+    bold_name = "PolicyReviewCJKBold"
+    registered = set(pdfmetrics.getRegisteredFontNames())
+    if reg_name not in registered:
+        for candidate in _font_candidates(False):
             if not candidate.exists():
                 continue
             try:
-                pdfmetrics.registerFont(TTFont(name, str(candidate), subfontIndex=0))
+                pdfmetrics.registerFont(TTFont(reg_name, str(candidate), subfontIndex=0))
                 break
             except TTFError:
                 continue
         else:
             raise RuntimeError("缺少 ReportLab 兼容的中文 TrueType 字体")
-    return name
+    if bold_name not in registered:
+        for candidate in _font_candidates(True):
+            if not candidate.exists():
+                continue
+            try:
+                pdfmetrics.registerFont(TTFont(bold_name, str(candidate), subfontIndex=0))
+                break
+            except TTFError:
+                continue
+        else:
+            bold_name = reg_name
+    pdfmetrics.registerFontFamily(
+        reg_name,
+        normal=reg_name,
+        bold=bold_name,
+        italic=reg_name,
+        boldItalic=bold_name,
+    )
+    return reg_name, bold_name
+
+
+def _register_pdf_font() -> str:
+    return _register_pdf_fonts()[0]
 
 
 def _money(value: Any) -> str:
@@ -166,880 +234,1380 @@ def report_data(review: Review, profile: AgentProfile | None = None) -> dict[str
     return data
 
 
+def _draw_rounded_pill(
+    canvas: rl_canvas.Canvas,
+    x: float,
+    y: float,
+    text: str,
+    font_name: str,
+    font_size: float,
+    bg_hex: str,
+    fg_hex: str,
+    pad_x: float = 5.5,
+    height: float = 13.5,
+) -> float:
+    text_w = pdfmetrics.stringWidth(text, font_name, font_size)
+    pill_w = text_w + pad_x * 2
+    canvas.saveState()
+    canvas.setFillColor(colors.HexColor(bg_hex))
+    canvas.roundRect(x, y, pill_w, height, height / 2.0, stroke=0, fill=1)
+    canvas.setFillColor(colors.HexColor(fg_hex))
+    canvas.setFont(font_name, font_size)
+    canvas.drawString(x + pad_x, y + (height - font_size) / 2.0 + 1.2, text)
+    canvas.restoreState()
+    return pill_w
+
+
+def _status_colors(key: str, priority_label: str = "") -> tuple[str, str, str]:
+    if key in _STATUS_PALETTE:
+        return _STATUS_PALETTE[key]
+    if any(word in priority_label for word in ("认知", "缺口", "补齐", "提额")):
+        return _STATUS_PALETTE["urgent"]
+    if any(word in priority_label for word in ("续保", "权属", "升级", "真假")):
+        return _STATUS_PALETTE["attention"]
+    if any(word in priority_label for word in ("保全", "现金流", "缴费")):
+        return _STATUS_PALETTE["service"]
+    return _STATUS_PALETTE["good"]
+
+
+class _EditorialMasthead(Flowable):
+    def __init__(
+        self,
+        width: float,
+        brand: str,
+        title: str,
+        customer: str,
+        report_date: str,
+        policy_count_text: str,
+        font_reg: str,
+        font_bold: str,
+    ) -> None:
+        super().__init__()
+        self.width = width
+        self.brand = brand
+        self.title = title
+        self.customer = customer
+        self.report_date = report_date
+        self.policy_count_text = policy_count_text
+        self.font_reg = font_reg
+        self.font_bold = font_bold
+        self.height = 31 * mm
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = min(self.width, availWidth)
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        top = self.height
+        # Subtle Apple-blue brand bar at top-left
+        c.setFillColor(PDF_BLUE)
+        c.roundRect(0, top - 2.6, 22 * mm, 2.6, 1.3, stroke=0, fill=1)
+        # Eyebrow
+        c.setFont(self.font_reg, 8.2)
+        c.setFillColor(PDF_MUTED)
+        c.drawString(0, top - 8.2 * mm, self.brand)
+        # Main bold title
+        c.setFont(self.font_bold, 21)
+        c.setFillColor(PDF_INK)
+        c.drawString(0, top - 17.5 * mm, self.title)
+        # Metadata line
+        meta = f"客户：{self.customer}    ·    数据基准日：{self.report_date}    ·    本次列示 {self.policy_count_text}"
+        c.setFont(self.font_reg, 8.8)
+        c.setFillColor(PDF_SECONDARY)
+        c.drawString(0, top - 25.2 * mm, meta)
+        # Clean hairline divider
+        c.setStrokeColor(PDF_RULE)
+        c.setLineWidth(0.6)
+        c.line(0, 1.5, self.width, 1.5)
+        c.restoreState()
+
+
+class _SectionHeader(Flowable):
+    def __init__(
+        self,
+        width: float,
+        number: str,
+        title: str,
+        subtitle: str | None,
+        font_reg: str,
+        font_bold: str,
+    ) -> None:
+        super().__init__()
+        self.width = width
+        self.number = number
+        self.title = title
+        self.subtitle = subtitle
+        self.font_reg = font_reg
+        self.font_bold = font_bold
+        self.keepWithNext = True
+        self._sub_para: Paragraph | None = None
+        if subtitle:
+            sub_style = ParagraphStyle(
+                "SecSub",
+                fontName=font_reg,
+                fontSize=7.8,
+                leading=11.5,
+                textColor=PDF_MUTED,
+                wordWrap="CJK",
+            )
+            self._sub_para = Paragraph(escape(subtitle), sub_style)
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = min(self.width, availWidth)
+        sub_h = 0.0
+        if self._sub_para:
+            _, sub_h = self._sub_para.wrap(self.width, availHeight)
+            sub_h += 2.5 * mm
+        self.height = 9.5 * mm + sub_h
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        top = self.height
+        pill_w = _draw_rounded_pill(
+            c,
+            0,
+            top - 7.1 * mm,
+            self.number,
+            self.font_bold,
+            8.0,
+            "#EFF6FF",
+            "#0066CC",
+            pad_x=6.0,
+            height=14.0,
+        )
+        c.setFont(self.font_bold, 12.8)
+        c.setFillColor(PDF_INK)
+        c.drawString(pill_w + 3.0 * mm, top - 6.0 * mm, self.title)
+        c.setStrokeColor(PDF_BORDER)
+        c.setLineWidth(0.5)
+        rule_y = top - 8.6 * mm
+        c.line(0, rule_y, self.width, rule_y)
+        if self._sub_para:
+            _, sub_h = self._sub_para.wrap(self.width, self.height)
+            self._sub_para.drawOn(c, 0, rule_y - 2.0 * mm - sub_h)
+        c.restoreState()
+
+
+class _KpiStrip(Flowable):
+    def __init__(
+        self,
+        width: float,
+        items: list[tuple[str, str, str, bool]],
+        font_reg: str,
+        font_bold: str,
+    ) -> None:
+        super().__init__()
+        self.width = width
+        self.items = items
+        self.font_reg = font_reg
+        self.font_bold = font_bold
+        self.height = 20.5 * mm
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = min(self.width, availWidth)
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        n = max(1, len(self.items))
+        gap = 3.0 * mm
+        card_w = (self.width - gap * (n - 1)) / n
+        for idx, (label, value, sub, accent) in enumerate(self.items):
+            x = idx * (card_w + gap)
+            c.setFillColor(PDF_BLUE_SOFT if accent else PDF_SURFACE)
+            c.setStrokeColor(PDF_BLUE_BORDER if accent else PDF_BORDER)
+            c.setLineWidth(0.55)
+            c.roundRect(x, 0, card_w, self.height, 5.5, stroke=1, fill=1)
+            # Label
+            c.setFont(self.font_reg, 7.3)
+            c.setFillColor(PDF_MUTED)
+            c.drawString(x + 3.5 * mm, self.height - 5.5 * mm, label)
+            # Value (auto-fit font size so wide amounts never overflow)
+            val_size = 13.0
+            max_val_w = card_w - 7.0 * mm
+            while val_size > 8.5 and pdfmetrics.stringWidth(value, self.font_bold, val_size) > max_val_w:
+                val_size -= 0.5
+            c.setFont(self.font_bold, val_size)
+            c.setFillColor(PDF_BLUE if accent else PDF_INK)
+            c.drawString(x + 3.5 * mm, self.height - 12.6 * mm, value)
+            # Sub-caption
+            if sub:
+                c.setFont(self.font_reg, 6.7)
+                c.setFillColor(PDF_SECONDARY)
+                sub_text = sub
+                while len(sub_text) > 4 and pdfmetrics.stringWidth(sub_text, self.font_reg, 6.7) > max_val_w:
+                    sub_text = sub_text[:-2] + "…"
+                c.drawString(x + 3.5 * mm, 2.8 * mm, sub_text)
+        c.restoreState()
+
+
+class _PillarGridRow(Flowable):
+    def __init__(
+        self,
+        width: float,
+        pillars: list[dict[str, Any]],
+        font_reg: str,
+        font_bold: str,
+    ) -> None:
+        super().__init__()
+        self.width = width
+        self.pillars = pillars
+        self.font_reg = font_reg
+        self.font_bold = font_bold
+        self.gap = 3.8 * mm
+        self._card_w = (width - self.gap) / 2.0
+        self._summary_style = ParagraphStyle(
+            "PillarSummary",
+            fontName=font_reg,
+            fontSize=7.8,
+            leading=12.0,
+            textColor=PDF_SECONDARY,
+            wordWrap="CJK",
+        )
+        self._paras: list[Paragraph] = [
+            Paragraph(escape(str(p.get("summary") or "")), self._summary_style) for p in pillars
+        ]
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = min(self.width, availWidth)
+        self._card_w = (self.width - self.gap) / 2.0
+        inner_w = self._card_w - 8.0 * mm
+        max_p_h = 0.0
+        for para in self._paras:
+            _, ph = para.wrap(inner_w, availHeight)
+            max_p_h = max(max_p_h, ph)
+        self.height = max(28.5 * mm, 20.0 * mm + max_p_h)
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        inner_w = self._card_w - 8.0 * mm
+        for idx, pillar in enumerate(self.pillars[:2]):
+            x = idx * (self._card_w + self.gap)
+            bar_hex, pill_bg, pill_fg = _status_colors(
+                str(pillar.get("status") or "good"),
+                str(pillar.get("statusLabel") or ""),
+            )
+            # Outer card
+            c.setFillColor(colors.white)
+            c.setStrokeColor(PDF_BORDER)
+            c.setLineWidth(0.6)
+            c.roundRect(x, 0, self._card_w, self.height, 6.5, stroke=1, fill=1)
+            # Subtle top accent bar
+            c.setFillColor(colors.HexColor(bar_hex))
+            c.roundRect(x + 4.0 * mm, self.height - 2.4, 16 * mm, 2.4, 1.2, stroke=0, fill=1)
+            # Header: title left + status pill right
+            p_title = str(pillar.get("title") or "")
+            p_label = str(pillar.get("statusLabel") or "")
+            p_value = str(pillar.get("value") or "待核实")
+            c.setFont(self.font_bold, 9.2)
+            c.setFillColor(PDF_INK)
+            c.drawString(x + 4.0 * mm, self.height - 8.0 * mm, p_title)
+            if p_label:
+                pill_text_w = pdfmetrics.stringWidth(p_label, self.font_bold, 7.1) + 10.0
+                _draw_rounded_pill(
+                    c,
+                    x + self._card_w - 4.0 * mm - pill_text_w,
+                    self.height - 9.4 * mm,
+                    p_label,
+                    self.font_bold,
+                    7.1,
+                    pill_bg,
+                    pill_fg,
+                    pad_x=5.0,
+                    height=13.0,
+                )
+            # Hero value
+            val_size = 14.0
+            while val_size > 10.0 and pdfmetrics.stringWidth(p_value, self.font_bold, val_size) > inner_w:
+                val_size -= 0.5
+            c.setFont(self.font_bold, val_size)
+            c.setFillColor(PDF_INK)
+            c.drawString(x + 4.0 * mm, self.height - 15.6 * mm, p_value)
+            # Summary paragraph
+            para = self._paras[idx]
+            _, ph = para.wrap(inner_w, self.height)
+            para.drawOn(c, x + 4.0 * mm, self.height - 17.8 * mm - ph)
+        c.restoreState()
+
+
+class _InsightCard(Flowable):
+    def __init__(
+        self,
+        width: float,
+        priority_label: str,
+        title: str,
+        summary: str,
+        action: str,
+        font_reg: str,
+        font_bold: str,
+    ) -> None:
+        super().__init__()
+        self.width = width
+        self.priority_label = priority_label
+        self.bar_hex, self.pill_bg, self.pill_fg = _status_colors("", priority_label)
+        self.font_reg = font_reg
+        self.font_bold = font_bold
+        self._title_style = ParagraphStyle(
+            "InsightTitle",
+            fontName=font_bold,
+            fontSize=9.6,
+            leading=13.5,
+            textColor=PDF_INK,
+            wordWrap="CJK",
+        )
+        self._body_style = ParagraphStyle(
+            "InsightBody",
+            fontName=font_reg,
+            fontSize=8.3,
+            leading=13.0,
+            textColor=PDF_TEXT,
+            wordWrap="CJK",
+        )
+        self._action_style = ParagraphStyle(
+            "InsightAction",
+            fontName=font_reg,
+            fontSize=8.1,
+            leading=12.4,
+            textColor=colors.HexColor("#0A4A99"),
+            wordWrap="CJK",
+        )
+        self._title_para = Paragraph(escape(title), self._title_style)
+        self._body_para = Paragraph(escape(summary), self._body_style)
+        self._action_para = Paragraph(
+            f"<b>建议动作：</b>{escape(action)}", self._action_style
+        )
+        self._pill_w = pdfmetrics.stringWidth(priority_label, font_bold, 7.3) + 11.0
+        self._title_h = 0.0
+        self._body_h = 0.0
+        self._action_h = 0.0
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = min(self.width, availWidth)
+        pad_left = 6.2 * mm
+        pad_right = 4.8 * mm
+        inner_w = self.width - pad_left - pad_right
+        title_w = max(40 * mm, inner_w - self._pill_w - 3.0 * mm)
+        _, self._title_h = self._title_para.wrap(title_w, availHeight)
+        _, self._body_h = self._body_para.wrap(inner_w, availHeight)
+        _, self._action_h = self._action_para.wrap(inner_w - 6.0 * mm, availHeight)
+        header_h = max(14.0, self._title_h)
+        action_box_h = self._action_h + 4.4 * mm
+        self.height = 4.2 * mm + header_h + 2.4 * mm + self._body_h + 2.8 * mm + action_box_h + 3.8 * mm
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        pad_left = 6.2 * mm
+        pad_right = 4.8 * mm
+        inner_w = self.width - pad_left - pad_right
+        # Card surface
+        c.setFillColor(colors.white)
+        c.setStrokeColor(PDF_BORDER)
+        c.setLineWidth(0.55)
+        c.roundRect(0, 0, self.width, self.height, 6.0, stroke=1, fill=1)
+        # Left semantic accent stripe
+        c.setFillColor(colors.HexColor(self.bar_hex))
+        c.roundRect(1.2, 4.0, 2.8, self.height - 8.0, 1.4, stroke=0, fill=1)
+        # Header: pill + title
+        header_h = max(14.0, self._title_h)
+        y_header_bottom = self.height - 4.2 * mm - header_h
+        _draw_rounded_pill(
+            c,
+            pad_left,
+            self.height - 4.2 * mm - 14.3,
+            self.priority_label,
+            self.font_bold,
+            7.3,
+            self.pill_bg,
+            self.pill_fg,
+            pad_x=5.5,
+            height=13.5,
+        )
+        title_w = max(40 * mm, inner_w - self._pill_w - 3.0 * mm)
+        self._title_para.wrap(title_w, self.height)
+        self._title_para.drawOn(c, pad_left + self._pill_w + 2.6 * mm, y_header_bottom)
+        # Body
+        y_body_bottom = y_header_bottom - 2.4 * mm - self._body_h
+        self._body_para.wrap(inner_w, self.height)
+        self._body_para.drawOn(c, pad_left, y_body_bottom)
+        # Action inset box
+        action_box_h = self._action_h + 4.4 * mm
+        y_box = 3.8 * mm
+        c.setFillColor(PDF_BLUE_SOFT)
+        c.setStrokeColor(PDF_BLUE_BORDER)
+        c.setLineWidth(0.4)
+        c.roundRect(pad_left, y_box, inner_w, action_box_h, 4.0, stroke=1, fill=1)
+        self._action_para.wrap(inner_w - 6.0 * mm, self.height)
+        self._action_para.drawOn(c, pad_left + 3.0 * mm, y_box + 2.2 * mm)
+        c.restoreState()
+
+
+class _CalloutBox(Flowable):
+    def __init__(
+        self,
+        width: float,
+        title: str,
+        bullets: list[str],
+        bg_hex: str,
+        border_hex: str,
+        accent_hex: str,
+        font_reg: str,
+        font_bold: str,
+    ) -> None:
+        super().__init__()
+        self.width = width
+        self.title = title
+        self.bg_hex = bg_hex
+        self.border_hex = border_hex
+        self.accent_hex = accent_hex
+        self.font_bold = font_bold
+        style = ParagraphStyle(
+            "CalloutItem",
+            fontName=font_reg,
+            fontSize=8.2,
+            leading=12.6,
+            textColor=PDF_TEXT,
+            wordWrap="CJK",
+        )
+        self._paras = [Paragraph(f"•  {escape(b)}", style) for b in bullets]
+        self._heights: list[float] = []
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = min(self.width, availWidth)
+        inner_w = self.width - 11.0 * mm
+        self._heights = []
+        total = 0.0
+        for p in self._paras:
+            _, ph = p.wrap(inner_w, availHeight)
+            self._heights.append(ph)
+            total += ph + 1.5 * mm
+        self.height = 10.5 * mm + total + 2.5 * mm
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        c.setFillColor(colors.HexColor(self.bg_hex))
+        c.setStrokeColor(colors.HexColor(self.border_hex))
+        c.setLineWidth(0.55)
+        c.roundRect(0, 0, self.width, self.height, 5.5, stroke=1, fill=1)
+        c.setFillColor(colors.HexColor(self.accent_hex))
+        c.roundRect(1.2, 4.0, 2.8, self.height - 8.0, 1.4, stroke=0, fill=1)
+        c.setFont(self.font_bold, 9.2)
+        c.setFillColor(PDF_INK)
+        c.drawString(6.2 * mm, self.height - 7.4 * mm, self.title)
+        cursor_y = self.height - 10.2 * mm
+        inner_w = self.width - 11.0 * mm
+        for p, ph in zip(self._paras, self._heights, strict=False):
+            p.wrap(inner_w, self.height)
+            cursor_y -= ph
+            p.drawOn(c, 6.2 * mm, cursor_y)
+            cursor_y -= 1.5 * mm
+        c.restoreState()
+
+
+class _CategoryBand(Flowable):
+    def __init__(
+        self,
+        width: float,
+        label: str,
+        count: int,
+        description: str,
+        accent_hex: str,
+        font_reg: str,
+        font_bold: str,
+    ) -> None:
+        super().__init__()
+        self.width = width
+        self.label = f"{label} · {count} 张"
+        self.description = description
+        self.accent_hex = accent_hex
+        self.font_reg = font_reg
+        self.font_bold = font_bold
+        self.height = 8.4 * mm
+        self.keepWithNext = True
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = min(self.width, availWidth)
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        c.setFillColor(PDF_SURFACE)
+        c.roundRect(0, 0.5, self.width, self.height - 1.0, 4.0, stroke=0, fill=1)
+        c.setFillColor(colors.HexColor(self.accent_hex))
+        c.roundRect(0, 0.5, 3.0, self.height - 1.0, 1.5, stroke=0, fill=1)
+        c.setFont(self.font_bold, 9.2)
+        c.setFillColor(PDF_INK)
+        c.drawString(5.0 * mm, 2.7 * mm, self.label)
+        c.setFont(self.font_reg, 7.6)
+        c.setFillColor(PDF_MUTED)
+        c.drawRightString(self.width - 4.0 * mm, 2.8 * mm, self.description)
+        c.restoreState()
+
+
+class _AdvisorCard(Flowable):
+    def __init__(
+        self,
+        width: float,
+        agent_line: str,
+        disclaimer: str,
+        meta_line: str,
+        qr_bytes: bytes | None,
+        font_reg: str,
+        font_bold: str,
+    ) -> None:
+        super().__init__()
+        self.width = width
+        self.agent_line = agent_line
+        self.qr_bytes = qr_bytes
+        self.font_reg = font_reg
+        self.font_bold = font_bold
+        disc_style = ParagraphStyle(
+            "AdvDisc",
+            fontName=font_reg,
+            fontSize=7.5,
+            leading=11.4,
+            textColor=PDF_SECONDARY,
+            wordWrap="CJK",
+        )
+        meta_style = ParagraphStyle(
+            "AdvMeta",
+            fontName=font_reg,
+            fontSize=7.1,
+            leading=10.5,
+            textColor=PDF_MUTED,
+            wordWrap="CJK",
+        )
+        self._disc_para = Paragraph(escape(disclaimer), disc_style)
+        self._meta_para = Paragraph(escape(meta_line), meta_style)
+        self._disc_h = 0.0
+        self._meta_h = 0.0
+
+    def wrap(self, availWidth: float, availHeight: float) -> tuple[float, float]:
+        self.width = min(self.width, availWidth)
+        text_w = self.width - (36 * mm if self.qr_bytes else 11 * mm)
+        _, self._disc_h = self._disc_para.wrap(text_w, availHeight)
+        _, self._meta_h = self._meta_para.wrap(text_w, availHeight)
+        text_total = 11.0 * mm + self._disc_h + 2.0 * mm + self._meta_h + 4.0 * mm
+        self.height = max(27 * mm if self.qr_bytes else 20 * mm, text_total)
+        return self.width, self.height
+
+    def draw(self) -> None:
+        c = self.canv
+        c.saveState()
+        c.setFillColor(PDF_SURFACE)
+        c.setStrokeColor(PDF_BORDER)
+        c.setLineWidth(0.55)
+        c.roundRect(0, 0, self.width, self.height, 6.0, stroke=1, fill=1)
+        c.setFillColor(PDF_BLUE)
+        c.roundRect(1.2, 4.0, 2.8, self.height - 8.0, 1.4, stroke=0, fill=1)
+        text_w = self.width - (36 * mm if self.qr_bytes else 11 * mm)
+        c.setFont(self.font_bold, 9.6)
+        c.setFillColor(PDF_INK)
+        c.drawString(6.2 * mm, self.height - 7.8 * mm, self.agent_line)
+        self._disc_para.wrap(text_w, self.height)
+        disc_y = self.height - 10.6 * mm - self._disc_h
+        self._disc_para.drawOn(c, 6.2 * mm, disc_y)
+        self._meta_para.wrap(text_w, self.height)
+        self._meta_para.drawOn(c, 6.2 * mm, disc_y - 2.0 * mm - self._meta_h)
+        if self.qr_bytes:
+            img = ReportLabImage(io.BytesIO(self.qr_bytes), width=22 * mm, height=22 * mm)
+            img.drawOn(c, self.width - 26 * mm, (self.height - 22 * mm) / 2.0)
+        c.restoreState()
+
+
+def _swiss_table_style(
+    right_cols: tuple[int, ...] = (),
+    center_cols: tuple[int, ...] = (),
+    pad_v: float = 5.5,
+) -> TableStyle:
+    cmds: list[Any] = [
+        ("BACKGROUND", (0, 0), (-1, 0), PDF_SURFACE),
+        ("LINEBELOW", (0, 0), (-1, 0), 0.8, PDF_RULE),
+        ("LINEBELOW", (0, 1), (-1, -2), 0.35, PDF_BORDER),
+        ("LINEBELOW", (0, -1), (-1, -1), 0.6, PDF_RULE),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PDF_SURFACE_ALT]),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("ALIGN", (0, 0), (-1, -1), "LEFT"),
+        ("TOPPADDING", (0, 0), (-1, -1), pad_v),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), pad_v),
+        ("LEFTPADDING", (0, 0), (-1, -1), 5.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 5.5),
+    ]
+    for col in right_cols:
+        cmds.append(("ALIGN", (col, 0), (col, -1), "RIGHT"))
+    for col in center_cols:
+        cmds.append(("ALIGN", (col, 0), (col, -1), "CENTER"))
+    return TableStyle(cmds)
+
+
+def _make_numbered_canvas(
+    font_reg: str,
+    brand: str,
+    customer_name: str,
+    version: str,
+    snapshot_id: str,
+):
+    class _NumberedCanvas(rl_canvas.Canvas):
+        def __init__(self, *args: Any, **kwargs: Any) -> None:
+            super().__init__(*args, **kwargs)
+            self._saved_page_states: list[dict[str, Any]] = []
+
+        def showPage(self) -> None:
+            self._saved_page_states.append(dict(self.__dict__))
+            self._startPage()
+
+        def save(self) -> None:
+            total = len(self._saved_page_states)
+            for idx, state in enumerate(self._saved_page_states, start=1):
+                self.__dict__.update(state)
+                self._draw_chrome(idx, total)
+                super().showPage()
+            super().save()
+
+        def _draw_chrome(self, page_num: int, total_pages: int) -> None:
+            self.saveState()
+            margin = 15 * mm
+            if page_num > 1:
+                self.setStrokeColor(PDF_BORDER)
+                self.setLineWidth(0.4)
+                self.line(margin, A4[1] - 12.5 * mm, A4[0] - margin, A4[1] - 12.5 * mm)
+                self.setFont(font_reg, 7.2)
+                self.setFillColor(PDF_MUTED)
+                self.drawString(margin, A4[1] - 10.5 * mm, brand)
+                self.drawRightString(
+                    A4[0] - margin, A4[1] - 10.5 * mm, f"{customer_name} · {REPORT_TITLE}"
+                )
+            self.setStrokeColor(PDF_BORDER)
+            self.setLineWidth(0.4)
+            self.line(margin, 12.2 * mm, A4[0] - margin, 12.2 * mm)
+            self.setFont(font_reg, 7.2)
+            self.setFillColor(PDF_MUTED)
+            self.drawString(margin, 8.6 * mm, f"v{version} · 快照 {snapshot_id}")
+            self.drawRightString(
+                A4[0] - margin, 8.6 * mm, f"第 {page_num} 页 / 共 {total_pages} 页"
+            )
+            self.restoreState()
+
+    return _NumberedCanvas
+
+
 def render_pdf(review: Review, profile: AgentProfile | None, password: str | None = None) -> bytes:
-    font = _register_pdf_font()
+    font_reg, font_bold = _register_pdf_fonts()
     data = report_data(review, profile)
     output = io.BytesIO()
+    content_w = A4[0] - 30 * mm
     document = SimpleDocTemplate(
         output,
         pagesize=A4,
-        leftMargin=16 * mm,
-        rightMargin=16 * mm,
+        leftMargin=15 * mm,
+        rightMargin=15 * mm,
         topMargin=17 * mm,
-        bottomMargin=17 * mm,
+        bottomMargin=16 * mm,
         title=f"{data['customerName']} - {REPORT_TITLE}",
         author=data["agent"]["displayName"],
     )
     styles = getSampleStyleSheet()
-    title = ParagraphStyle(
-        "TitleCJK", parent=styles["Title"], fontName=font, fontSize=25, leading=33, textColor=GREEN
-    )
-    h2 = ParagraphStyle(
-        "H2CJK", parent=styles["Heading2"], fontName=font, fontSize=15, leading=21, textColor=INK
-    )
     body = ParagraphStyle(
-        "BodyCJK", parent=styles["BodyText"], fontName=font, fontSize=8.8, leading=14, textColor=INK
+        "BodyCJK",
+        parent=styles["BodyText"],
+        fontName=font_reg,
+        fontSize=8.4,
+        leading=13.2,
+        textColor=PDF_TEXT,
+        wordWrap="CJK",
     )
-    tiny = ParagraphStyle("TinyCJK", parent=body, fontSize=7.3, leading=11, textColor=MUTED)
-    inverse = ParagraphStyle(
-        "InverseCJK", parent=body, fontSize=9, leading=14, textColor=colors.white
+    tiny = ParagraphStyle(
+        "TinyCJK",
+        parent=body,
+        fontSize=7.4,
+        leading=11.4,
+        textColor=PDF_MUTED,
+        wordWrap="CJK",
     )
-    table_h2 = ParagraphStyle("TableH2CJK", parent=h2, alignment=1)
-    table_body = ParagraphStyle("TableBodyCJK", parent=body, alignment=1)
-    table_tiny = ParagraphStyle("TableTinyCJK", parent=tiny, alignment=1)
-    table_inverse = ParagraphStyle("TableInverseCJK", parent=inverse, alignment=1)
-    story: list[Any] = [
-        Paragraph(BRAND_FULL_NAME, tiny),
-        Spacer(1, 4 * mm),
-        Paragraph(REPORT_TITLE, title),
-        Paragraph(
-            f"{data['customerName']} · {data['summary'].get('report_date') or '日期待确认'}", h2
-        ),
-        Spacer(1, 6 * mm),
-    ]
+    th_left = ParagraphStyle(
+        "ThLeft",
+        parent=body,
+        fontName=font_bold,
+        fontSize=7.9,
+        leading=11.2,
+        textColor=PDF_INK,
+        alignment=0,
+        wordWrap="CJK",
+    )
+    th_center = ParagraphStyle("ThCenter", parent=th_left, alignment=1)
+    th_right = ParagraphStyle("ThRight", parent=th_left, alignment=2)
+    td_left = ParagraphStyle(
+        "TdLeft",
+        parent=body,
+        fontSize=8.0,
+        leading=12.0,
+        textColor=PDF_TEXT,
+        alignment=0,
+        wordWrap="CJK",
+    )
+    td_center = ParagraphStyle("TdCenter", parent=td_left, alignment=1)
+    td_right = ParagraphStyle("TdRight", parent=td_left, alignment=2)
+    td_tiny_left = ParagraphStyle(
+        "TdTinyLeft",
+        parent=tiny,
+        fontSize=7.4,
+        leading=11.2,
+        textColor=PDF_TEXT,
+        alignment=0,
+        wordWrap="CJK",
+    )
+    td_tiny_center = ParagraphStyle("TdTinyCenter", parent=td_tiny_left, alignment=1)
+    td_tiny_right = ParagraphStyle("TdTinyRight", parent=td_tiny_left, alignment=2)
+    sub_heading = ParagraphStyle(
+        "SubHeadingCJK",
+        parent=body,
+        fontName=font_bold,
+        fontSize=10.2,
+        leading=14.5,
+        textColor=PDF_INK,
+        keepWithNext=True,
+        wordWrap="CJK",
+    )
+
     summary = data["summary"]
-    metrics = [
-        ("本次列示保单", _count(summary.get("policy_count")) + " 张"),
-        ("累计已交", _money(summary.get("total_paid"))),
-        ("现金价值", _money(summary.get("cash_value"))),
-        ("账户价值", _money(summary.get("account_value"))),
-        ("未来一年待交", _money(summary.get("next_year_premium"))),
-    ]
-    metric_cells = [
-        [Paragraph(label, table_tiny), Paragraph(value, table_h2)] for label, value in metrics
-    ]
-    metric_table = Table([metric_cells], colWidths=[34.4 * mm] * 5)
-    metric_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), PAPER),
-                ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#D9DDD5")),
-                ("INNERGRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#D9DDD5")),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ("LEFTPADDING", (0, 0), (-1, -1), 9),
-            ]
-        )
-    )
-    story.extend([metric_table, Spacer(1, 6 * mm)])
-
-    role_rows = [
-        ["仅作为投保人", _count(summary.get("applicant_only"))],
-        ["仅作为被保险人", _count(summary.get("insured_only"))],
-        ["投保人和被保险人", _count(summary.get("applicant_and_insured"))],
-        ["账户价值", _money(summary.get("account_value"))],
-    ]
-    role_table = Table(
-        [[Paragraph("客户角色与保单价值", table_inverse), ""]]
-        + [[Paragraph(a, table_body), Paragraph(b, table_body)] for a, b in role_rows],
-        colWidths=[105 * mm, 67 * mm],
-    )
-    role_table.setStyle(
-        TableStyle(
-            [
-                ("SPAN", (0, 0), (-1, 0)),
-                ("BACKGROUND", (0, 0), (-1, 0), GREEN),
-                ("BACKGROUND", (0, 1), (-1, -1), colors.white),
-                ("GRID", (0, 1), (-1, -1), 0.35, colors.HexColor("#D9DDD5")),
-                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-            ]
-        )
-    )
-    story.extend([role_table, Spacer(1, 6 * mm)])
-
     view = data["view"]
     advisory = view.get("advisoryDiagnosis") or {}
     four_pillars = advisory.get("fourPillars") or []
     gap_findings = advisory.get("gapFindings") or []
-    if four_pillars:
-        story.append(Paragraph("一页看懂 · 四大保障全景", h2))
-        pillar_rows = []
-        for row_start in range(0, len(four_pillars), 2):
-            row_cells = []
-            for pillar in four_pillars[row_start : row_start + 2]:
-                status_hex = {
-                    "urgent": "#B42318",
-                    "attention": "#B54708",
-                    "good": "#027A48",
-                }.get(pillar.get("status", "good"), "#1E3A5F")
-                p_title = escape(str(pillar.get("title") or ""))
-                p_label = escape(str(pillar.get("statusLabel") or ""))
-                p_value = escape(str(pillar.get("value") or "待核实"))
-                p_summary = escape(str(pillar.get("summary") or ""))
-                cell_html = (
-                    f"<b>{p_title}</b>  <font color='{status_hex}'>[{p_label}]</font><br/>"
-                    f"<font size='13' color='#1E3A5F'><b>{p_value}</b></font><br/>"
-                    f"<font size='8.5' color='#475467'>{p_summary}</font>"
-                )
-                row_cells.append(Paragraph(cell_html, body))
-            while len(row_cells) < 2:
-                row_cells.append(Paragraph("", body))
-            pillar_rows.append(row_cells)
-        pillar_table = Table(pillar_rows, colWidths=[86 * mm, 86 * mm])
-        pillar_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, -1), colors.white),
-                    ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#CBD5E1")),
-                    ("INNERGRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#E2E8F0")),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 7),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 8),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 8),
-                ]
-            )
-        )
-        story.extend([pillar_table, Spacer(1, 5 * mm)])
+    report_date = str(summary.get("report_date") or "日期待确认")
+    policy_count_text = f"{_count(summary.get('policy_count'))} 张"
 
-    if gap_findings:
-        story.append(Paragraph("本次检视重点发现与优化方向", h2))
-        gap_rows = [
-            [
-                Paragraph("优先级", table_inverse),
-                Paragraph("重点发现与优化建议", table_inverse),
-            ]
-        ]
-        for finding in gap_findings:
-            tag = f"<b>{escape(str(finding.get('priorityLabel') or '重点核对'))}</b>"
-            f_title = escape(str(finding.get("title") or ""))
-            f_summary = escape(str(finding.get("clientSummary") or ""))
-            f_action = escape(str(finding.get("clientAction") or ""))
-            detail_html = (
-                f"<b>{f_title}</b><br/>"
-                f"{f_summary}<br/>"
-                f"<font color='#1D4ED8'>建议动作：{f_action}</font>"
-            )
-            gap_rows.append([Paragraph(tag, table_body), Paragraph(detail_html, body)])
-        gap_table = Table(gap_rows, colWidths=[28 * mm, 144 * mm], repeatRows=1)
-        gap_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1E3A5F")),
-                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PAPER]),
-                    ("GRID", (0, 0), (-1, -1), 0.4, colors.HexColor("#CBD5E1")),
-                    ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                    ("ALIGN", (0, 0), (0, -1), "CENTER"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 6),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 7),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 7),
-                ]
-            )
-        )
-        story.extend(
-            [
-                gap_table,
-                Spacer(1, 3 * mm),
-                Paragraph(escape(str(advisory.get("boundaryNote") or "")), tiny),
-                Spacer(1, 6 * mm),
-            ]
-        )
-
-    story.extend([Paragraph("一、家庭与险种结构", h2), Paragraph(view["classificationNote"], tiny)])
-    category_rows = [
-        [
-            Paragraph("险种分类", table_inverse),
-            Paragraph("保单数", table_inverse),
-            Paragraph("涉及成员", table_inverse),
-            Paragraph("主险累计已交", table_inverse),
-            Paragraph("主险现金价值", table_inverse),
-        ]
+    story: list[Any] = [
+        _EditorialMasthead(
+            content_w,
+            BRAND_FULL_NAME,
+            REPORT_TITLE,
+            str(data["customerName"]),
+            report_date,
+            policy_count_text,
+            font_reg,
+            font_bold,
+        ),
+        Spacer(1, 4.5 * mm),
     ]
-    category_rows.extend(
-        [
-            Paragraph(item["label"], table_body),
-            Paragraph(f"{item['count']} 张", table_body),
-            Paragraph(f"{item['memberCount']} 人", table_body),
-            Paragraph(_money(item["totalPaid"]), table_body),
-            Paragraph(_money(item["cashValue"]), table_body),
-        ]
-        for item in view["categories"]
-    )
-    category_table = Table(
-        category_rows, colWidths=[39 * mm, 24 * mm, 25 * mm, 42 * mm, 42 * mm], repeatRows=1
-    )
-    category_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), GREEN),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PAPER]),
-                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D9DDD5")),
-                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]
+
+    # Clean 4-column rounded KPI strip (replaces redundant role table + empty boxes)
+    role_bits = []
+    if summary.get("applicant_and_insured") is not None:
+        role_bits.append(f"本人投保 {summary['applicant_and_insured']}")
+    if summary.get("insured_only"):
+        role_bits.append(f"他人投保 {summary['insured_only']}")
+    if summary.get("applicant_only"):
+        role_bits.append(f"仅为投保人 {summary['applicant_only']}")
+    role_sub = " · ".join(role_bits) if role_bits else "按本次核对保单计"
+
+    kpi_items = [
+        ("本次列示保单", policy_count_text, role_sub, False),
+        ("未来一年待交", _money(summary.get("next_year_premium")), "按已确认缴费口径", True),
+        ("累计已交", _money(summary.get("total_paid")), "原件未披露则标待核实", False),
+        (
+            "现金价值",
+            _money(summary.get("cash_value")),
+            f"账户价值 {_money(summary.get('account_value'))}",
+            False,
+        ),
+    ]
+    story.extend([_KpiStrip(content_w, kpi_items, font_reg, font_bold), Spacer(1, 6.0 * mm)])
+
+    # Section 01: Four Pillars Bento Grid
+    sec_num = 1
+    if four_pillars:
+        story.append(
+            _SectionHeader(
+                content_w,
+                f"{sec_num:02d}",
+                "一页看懂 · 四大保障全景",
+                "从大病、看病、身价、缴费/储蓄四个维度快速看清当前家庭保障底盘",
+                font_reg,
+                font_bold,
+            )
+        )
+        sec_num += 1
+        story.append(Spacer(1, 3.0 * mm))
+        for idx in range(0, len(four_pillars), 2):
+            story.append(
+                _PillarGridRow(content_w, four_pillars[idx : idx + 2], font_reg, font_bold)
+            )
+            story.append(Spacer(1, 3.2 * mm))
+        story.append(Spacer(1, 2.0 * mm))
+
+    # Section 02: Key Findings & Optimization Actions
+    if gap_findings:
+        story.append(
+            _SectionHeader(
+                content_w,
+                f"{sec_num:02d}",
+                "本次检视重点发现与优化方向",
+                "基于原件客观数据与通用保障检视维度提炼，建议按优先级逐项核对",
+                font_reg,
+                font_bold,
+            )
+        )
+        sec_num += 1
+        story.append(Spacer(1, 3.0 * mm))
+        for finding in gap_findings:
+            story.append(
+                _InsightCard(
+                    content_w,
+                    str(finding.get("priorityLabel") or "重点核对"),
+                    str(finding.get("title") or ""),
+                    str(finding.get("clientSummary") or ""),
+                    str(finding.get("clientAction") or ""),
+                    font_reg,
+                    font_bold,
+                )
+            )
+            story.append(Spacer(1, 2.8 * mm))
+        boundary_note = str(advisory.get("boundaryNote") or "")
+        if boundary_note:
+            story.append(Paragraph(escape(boundary_note), tiny))
+        story.append(Spacer(1, 5.5 * mm))
+
+    # Section 03: Family & Coverage Structure
+    story.append(
+        _SectionHeader(
+            content_w,
+            f"{sec_num:02d}",
+            "家庭保障结构与责任总览",
+            view["classificationNote"],
+            font_reg,
+            font_bold,
         )
     )
-    story.extend([category_table, Spacer(1, 5 * mm), Paragraph(view["valueNote"], tiny)])
+    sec_num += 1
+    story.append(Spacer(1, 3.0 * mm))
 
+    # Matrix Table (kept together with subheading)
     matrix_keys = view["matrixCategoryKeys"]
+    short_matrix_labels = {
+        "wealth": "年金 / 储蓄",
+    }
     matrix_rows = [
-        [Paragraph("家庭成员", table_inverse)]
-        + [Paragraph(view["matrixCategoryLabels"][key], table_inverse) for key in matrix_keys]
+        [Paragraph("家庭成员", th_left)]
+        + [
+            Paragraph(
+                short_matrix_labels.get(key, view["matrixCategoryLabels"][key]),
+                th_center,
+            )
+            for key in matrix_keys
+        ]
     ]
     for member in view["members"]:
         matrix_rows.append(
-            [Paragraph(f"{member['name']}<br/>{member['policyCount']} 张", table_tiny)]
+            [
+                Paragraph(
+                    f"<b>{escape(str(member['name']))}</b><br/><font color='#787880'>{member['policyCount']} 张</font>",
+                    td_tiny_left,
+                )
+            ]
             + [
                 Paragraph(
-                    member["coverage"][key]["label"],
-                    table_tiny,
+                    escape(str(member["coverage"][key]["label"])).replace("–", "<br/>至 "),
+                    td_tiny_center,
                 )
                 for key in matrix_keys
             ]
         )
-    matrix_table = Table(
-        matrix_rows, colWidths=[34 * mm] + [23 * mm] * len(matrix_keys), repeatRows=1
-    )
-    matrix_table.setStyle(
-        TableStyle(
+    if len(matrix_keys) == 6:
+        matrix_col_w = [23 * mm, 24 * mm, 26 * mm, 33 * mm, 24 * mm, 26 * mm, 24 * mm]
+    else:
+        matrix_col_w = [25 * mm] + [(content_w - 25 * mm) / len(matrix_keys)] * len(matrix_keys)
+    matrix_table = Table(matrix_rows, colWidths=matrix_col_w, repeatRows=1)
+    matrix_table.setStyle(_swiss_table_style(center_cols=tuple(range(1, len(matrix_keys) + 1))))
+    story.append(
+        KeepTogether(
             [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#244B70")),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.HexColor("#F3F7FB"), colors.white]),
-                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
-                ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
+                Paragraph("家庭成员 × 险种矩阵", sub_heading),
+                Spacer(1, 1.5 * mm),
+                matrix_table,
+                Spacer(1, 4.5 * mm),
             ]
         )
     )
-    story.extend(
-        [Spacer(1, 5 * mm), Paragraph("家庭成员 × 险种矩阵", h2), matrix_table, Spacer(1, 7 * mm)]
+
+    # Category Summary Table
+    category_rows = [
+        [
+            Paragraph("险种分类", th_left),
+            Paragraph("保单数", th_center),
+            Paragraph("涉及成员", th_center),
+            Paragraph("主险累计已交", th_right),
+            Paragraph("主险现金价值", th_right),
+        ]
+    ]
+    for item in view["categories"]:
+        category_rows.append(
+            [
+                Paragraph(f"<b>{escape(str(item['label']))}</b>", td_left),
+                Paragraph(f"{item['count']} 张", td_center),
+                Paragraph(f"{item['memberCount']} 人", td_center),
+                Paragraph(_money(item["totalPaid"]), td_right),
+                Paragraph(_money(item["cashValue"]), td_right),
+            ]
+        )
+    category_table = Table(
+        category_rows,
+        colWidths=[50 * mm, 24 * mm, 24 * mm, 41 * mm, 41 * mm],
+        repeatRows=1,
+    )
+    category_table.setStyle(_swiss_table_style(center_cols=(1, 2), right_cols=(3, 4)))
+    story.append(
+        KeepTogether(
+            [
+                Paragraph("险种分类汇总", sub_heading),
+                Spacer(1, 1.5 * mm),
+                category_table,
+                Spacer(1, 1.8 * mm),
+                Paragraph(escape(view["valueNote"]), tiny),
+                Spacer(1, 4.5 * mm),
+            ]
+        )
     )
 
-    if data["issues"]:
-        issue_flow = [Paragraph("发布前核对事项", h2)]
-        for issue in data["issues"]:
-            issue_flow.append(Paragraph(f"• {issue.get('message', '待核对')}", body))
-        issue_box = Table([[issue_flow]], colWidths=[172 * mm])
-        issue_box.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFF4DB")),
-                    ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#E2BE77")),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 10),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                    ("TOPPADDING", (0, 0), (-1, -1), 8),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-                ]
-            )
-        )
-        story.extend([issue_box, Spacer(1, 7 * mm)])
-
+    # Coverage Structure Table (paired 2-column grid for compactness if >= 4 rows)
     if view["coverageRows"]:
-        rows = [[Paragraph("保障责任", table_inverse), Paragraph("报告金额/状态", table_inverse)]]
-        rows.extend(
-            [Paragraph(item["label"], table_body), Paragraph(str(item["value"]), table_body)]
-            for item in view["coverageRows"]
-        )
-        table = Table(rows, colWidths=[86 * mm, 86 * mm], repeatRows=1)
-        table.setStyle(
-            TableStyle(
+        cov_items = view["coverageRows"]
+        half = (len(cov_items) + 1) // 2
+        left_items = cov_items[:half]
+        right_items = cov_items[half:]
+        cov_rows = [
+            [
+                Paragraph("保障责任", th_left),
+                Paragraph("报告金额 / 状态", th_right),
+                Paragraph("保障责任", th_left),
+                Paragraph("报告金额 / 状态", th_right),
+            ]
+        ]
+        for idx in range(half):
+            li = left_items[idx]
+            ri = right_items[idx] if idx < len(right_items) else None
+            cov_rows.append(
                 [
-                    ("BACKGROUND", (0, 0), (-1, 0), GREEN),
-                    ("GRID", (0, 1), (-1, -1), 0.35, colors.HexColor("#D9DDD5")),
-                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PAPER]),
-                    ("TOPPADDING", (0, 0), (-1, -1), 6),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
+                    Paragraph(escape(str(li["label"])), td_left),
+                    Paragraph(f"<b>{escape(str(li['value']))}</b>", td_right),
+                    Paragraph(escape(str(ri["label"])) if ri else "", td_left),
+                    Paragraph(f"<b>{escape(str(ri['value']))}</b>" if ri else "", td_right),
+                ]
+            )
+        cov_table = Table(
+            cov_rows,
+            colWidths=[36 * mm, 54 * mm, 36 * mm, 54 * mm],
+            repeatRows=1,
+        )
+        cov_style = _swiss_table_style(right_cols=(1, 3), pad_v=5.0)
+        cov_style.add("LINEAFTER", (1, 0), (1, -1), 0.5, PDF_BORDER)
+        cov_table.setStyle(cov_style)
+        story.append(
+            KeepTogether(
+                [
+                    Paragraph("原报告保障责任汇总", sub_heading),
+                    Spacer(1, 1.5 * mm),
+                    cov_table,
+                    Spacer(1, 4.5 * mm),
                 ]
             )
         )
-        story.extend([Paragraph("保障结构", h2), table, Spacer(1, 8 * mm)])
 
-    insights = view["insights"]
-    story.extend(
-        [
-            PageBreak(),
-            Paragraph("二、家庭保障自动解读", title),
-            Paragraph(f"{insights['method']}。{insights['disclaimer']}", tiny),
-            Spacer(1, 5 * mm),
-        ]
-    )
-    primary = insights.get("primaryConcern")
-    if primary:
-        primary_box = Table(
-            [
-                [
-                    Paragraph(f"{_priority_label(primary)} · 优先关注", table_inverse),
-                    Paragraph(primary["member"], table_body),
-                    Paragraph(primary["text"], table_body),
-                ]
-            ],
-            colWidths=[32 * mm, 30 * mm, 110 * mm],
-        )
-        primary_box.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (0, 0), colors.HexColor("#8B1E3F")),
-                    ("BACKGROUND", (1, 0), (-1, -1), colors.HexColor("#FFF4F4")),
-                    ("BOX", (0, 0), (-1, -1), 0.6, colors.HexColor("#D8AAB3")),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 7),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 7),
-                ]
+    # Pre-release check notes (if any)
+    if data["issues"]:
+        story.append(
+            _CalloutBox(
+                content_w,
+                "发布前核对说明",
+                [str(issue.get("message") or "待核对") for issue in data["issues"]],
+                "#FFFBEB",
+                "#FDE68A",
+                "#D97706",
+                font_reg,
+                font_bold,
             )
         )
-        story.extend([primary_box, Spacer(1, 5 * mm)])
+        story.append(Spacer(1, 4.5 * mm))
 
-    education_rows = [
-        [
-            Paragraph("险种", table_inverse),
-            Paragraph("主要作用", table_inverse),
-            Paragraph("核对重点", table_inverse),
-        ]
-    ]
-    education_rows.extend(
-        [
-            Paragraph(item["label"], table_body),
-            Paragraph(f"{item['slogan']}<br/>{'；'.join(item['functions'])}", table_tiny),
-            Paragraph(item["verify"], table_tiny),
-        ]
-        for item in view["educationCards"]
-    )
-    education_table = Table(education_rows, colWidths=[25 * mm, 79 * mm, 68 * mm], repeatRows=1)
-    education_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#244B70")),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#F5F8FB")]),
-                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
-    )
-    story.extend([Paragraph("六类保障功能与核对重点", h2), education_table, Spacer(1, 7 * mm)])
-
-    allocation_rows = [
-        [
-            Paragraph("配置功能", table_inverse),
-            Paragraph("本次资料证据", table_inverse),
-            Paragraph("下一步核对", table_inverse),
-        ]
-    ]
-    allocation_rows.extend(
-        [
-            Paragraph(f"{item['account']}<br/>{item['label']}", table_body),
-            Paragraph(item["evidence"], table_body),
-            Paragraph(item["reviewFocus"], table_tiny),
-        ]
-        for item in view["allocationCards"]
-    )
-    allocation_table = Table(allocation_rows, colWidths=[47 * mm, 48 * mm, 77 * mm], repeatRows=1)
-    allocation_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#8B1E3F")),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFF8F4")]),
-                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#E3D5D8")),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
-    )
-    story.extend(
-        [
-            Paragraph("按保障功能看现有保单", h2),
-            Paragraph("按功能分层的检视框架，不推荐具体产品或个性化保额。", tiny),
-            allocation_table,
-            Spacer(1, 7 * mm),
-        ]
-    )
-
-    status_text = {"good": "已确认", "attention": "需关注", "pending": "待评估", "info": "已识别"}
-    checklist_rows = [
-        [
-            Paragraph("保障维度", table_inverse),
-            Paragraph("当前识别", table_inverse),
-            Paragraph("判断依据", table_inverse),
-        ]
-    ]
-    checklist_rows.extend(
-        [
-            Paragraph(f"{status_text[item['status']]} · {item['title']}", table_body),
-            Paragraph(item["finding"], table_body),
-            Paragraph(item["basis"], table_tiny),
-        ]
-        for item in insights["checklist"]
-    )
-    checklist_table = LongTable(checklist_rows, colWidths=[48 * mm, 52 * mm, 72 * mm], repeatRows=1)
-    checklist_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), GREEN),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PAPER]),
-                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D9DDD5")),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
-    )
-    story.extend([Paragraph("家庭保障状况梳理", h2), checklist_table, Spacer(1, 7 * mm)])
-
-    highlight_flow = [Paragraph("已确认的情况", h2)] + [
-        Paragraph(f"• {item}", body) for item in insights["highlights"]
-    ]
-    highlight_box = Table([[highlight_flow]], colWidths=[172 * mm])
-    highlight_box.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#EFF9F2")),
-                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#B9DCC6")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 10),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
-            ]
-        )
-    )
-    story.extend([highlight_box, Spacer(1, 7 * mm)])
-
-    attention_rows = [
-        [
-            Paragraph("家庭成员", table_inverse),
-            Paragraph("级别", table_inverse),
-            Paragraph("待核对与关注事项", table_inverse),
-        ]
-    ]
-    for member in insights["memberAttention"]:
-        for item in member["items"]:
-            attention_rows.append(
-                [
-                    Paragraph(member["name"], table_body),
-                    Paragraph(_priority_label(item), table_body),
-                    Paragraph(item["text"], table_tiny),
-                ]
-            )
-    attention_table = LongTable(
-        attention_rows, colWidths=[36 * mm, 20 * mm, 116 * mm], repeatRows=1
-    )
-    attention_table.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#8B1E3F")),
-                ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#FFF8F4")]),
-                ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#E3D5D8")),
-                ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                ("TOPPADDING", (0, 0), (-1, -1), 5),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-            ]
-        )
-    )
-    story.extend([Paragraph("建议先核对的事项", h2), attention_table, Spacer(1, 8 * mm)])
-
+    # Compact Long-Term Money & Rate Context (kept cleanly together — no 75% blank page!)
     rate = view["rateContext"]
-    account_cells = []
-    for item in rate["accounts"]:
-        account_cells.append(
-            Paragraph(
-                f"<b>{item['label']}</b><br/>{item['purpose']}<br/><font size='7'>{item['boundary']}</font>",
-                table_body,
+    rate_cards_rows = []
+    accounts = rate.get("accounts") or []
+    for idx in range(0, len(accounts), 2):
+        row = []
+        for acc in accounts[idx : idx + 2]:
+            row.append(
+                Paragraph(
+                    f"<b>{escape(acc['label'])}</b><br/>"
+                    f"{escape(acc['purpose'])}<br/>"
+                    f"<font size='7.2' color='#787880'>{escape(acc['boundary'])}</font>",
+                    td_tiny_left,
+                )
             )
-        )
-    account_table = Table([account_cells[:2], account_cells[2:]], colWidths=[86 * mm, 86 * mm])
-    account_table.setStyle(
+        while len(row) < 2:
+            row.append(Paragraph("", td_tiny_left))
+        rate_cards_rows.append(row)
+    rate_table = Table(rate_cards_rows, colWidths=[content_w / 2.0, content_w / 2.0])
+    rate_table.setStyle(
         TableStyle(
             [
-                ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#FFFAF0")),
-                ("GRID", (0, 0), (-1, -1), 0.45, colors.HexColor("#E5D9BF")),
+                ("BACKGROUND", (0, 0), (-1, -1), PDF_SURFACE_ALT),
+                ("BOX", (0, 0), (-1, -1), 0.5, PDF_BORDER),
+                ("INNERGRID", (0, 0), (-1, -1), 0.4, PDF_BORDER),
                 ("VALIGN", (0, 0), (-1, -1), "TOP"),
-                ("LEFTPADDING", (0, 0), (-1, -1), 9),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 9),
-                ("TOPPADDING", (0, 0), (-1, -1), 8),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 8),
+                ("TOPPADDING", (0, 0), (-1, -1), 6),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
+                ("LEFTPADDING", (0, 0), (-1, -1), 7),
+                ("RIGHTPADDING", (0, 0), (-1, -1), 7),
             ]
         )
     )
-    rate_notes = [Paragraph(f"• {item}", body) for item in rate["observations"]]
-    story.extend(
-        [
-            Paragraph(rate["title"], h2),
-            Paragraph(rate["subtitle"], tiny),
-            account_table,
-            Spacer(1, 3 * mm),
-            *rate_notes,
-            Paragraph(rate["disclaimer"], tiny),
-            Spacer(1, 8 * mm),
-        ]
+    story.append(
+        KeepTogether(
+            [
+                Paragraph(escape(rate["title"]), sub_heading),
+                Paragraph(escape(rate["subtitle"]), tiny),
+                Spacer(1, 1.5 * mm),
+                rate_table,
+                Spacer(1, 1.8 * mm),
+                Paragraph(
+                    "  ·  ".join(escape(obs) for obs in rate["observations"]),
+                    tiny,
+                ),
+                Spacer(1, 5.0 * mm),
+            ]
+        )
     )
 
+    # Optional AI Analysis Section (only when approved)
     ai_analysis = data.get("aiAnalysis")
     if ai_analysis:
         answer = ai_analysis["draft"]
         ai_rows = [
             [
-                Paragraph("解读主题", table_inverse),
-                Paragraph("已确认解读", table_inverse),
+                Paragraph("解读主题", th_left),
+                Paragraph("已确认解读", th_left),
             ]
         ]
         for claim in answer["claims"]:
             ai_rows.append(
                 [
                     Paragraph(
-                        f"{_ai_severity_label(claim['severity'])} · {claim['title']}", table_body
+                        f"<b>{_ai_severity_label(claim['severity'])} · {escape(str(claim['title']))}</b>",
+                        td_left,
                     ),
                     Paragraph(
-                        claim["content"]
+                        escape(str(claim["content"]))
                         + (
-                            f"<br/><font size='7'>不确定性：{claim['uncertainty']}</font>"
+                            f"<br/><font size='7.2' color='#787880'>不确定性：{escape(str(claim['uncertainty']))}</font>"
                             if claim.get("uncertainty")
                             else ""
                         ),
-                        table_tiny,
+                        td_tiny_left,
                     ),
                 ]
             )
-        ai_table = LongTable(ai_rows, colWidths=[48 * mm, 124 * mm], repeatRows=1)
-        ai_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#5B3F8C")),
-                    (
-                        "ROWBACKGROUNDS",
-                        (0, 1),
-                        (-1, -1),
-                        [colors.white, colors.HexColor("#F7F3FC")],
-                    ),
-                    ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D9CCE8")),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 6),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
-        )
+        ai_table = LongTable(ai_rows, colWidths=[50 * mm, content_w - 50 * mm], repeatRows=1)
+        ai_table.setStyle(_swiss_table_style())
         story.extend(
             [
-                PageBreak(),
-                Paragraph("三、AI 深度解读（已人工确认）", title),
-                Paragraph(answer["summary"], body),
-                Spacer(1, 4 * mm),
-                ai_table,
-                Spacer(1, 3 * mm),
-                Paragraph(
-                    f"以上内容已由{ai_analysis.get('approved_by') or '保险顾问'}人工确认。",
-                    tiny,
+                _SectionHeader(
+                    content_w,
+                    f"{sec_num:02d}",
+                    "AI 深度解读（已人工确认）",
+                    f"已由{ai_analysis.get('approved_by') or '保险顾问'}人工确认 · {answer['disclaimer']}",
+                    font_reg,
+                    font_bold,
                 ),
-                Paragraph(answer["disclaimer"], tiny),
-                Spacer(1, 8 * mm),
+                Spacer(1, 2.5 * mm),
+                Paragraph(escape(str(answer["summary"])), body),
+                Spacer(1, 2.5 * mm),
+                ai_table,
+                Spacer(1, 5.5 * mm),
             ]
         )
+        sec_num += 1
 
+    # Section 04: Future Premiums & Household Cashflow
     if view["scheduleRows"]:
         reconciliation = summary.get("premium_reconciliation") or {}
-        reconciliation_rows = [
-            [
-                Paragraph("原报告概览", table_inverse),
-                Paragraph("逐月明细合计", table_inverse),
-                Paragraph("两者差额", table_inverse),
-            ],
-            [
-                Paragraph(_money(reconciliation.get("reported_total")), table_body),
-                Paragraph(_money(reconciliation.get("schedule_total")), table_body),
-                Paragraph(_money(reconciliation.get("difference")), table_body),
-            ],
-        ]
-        reconciliation_table = Table(reconciliation_rows, colWidths=[57.3 * mm] * 3)
-        reconciliation_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#244B70")),
-                    ("BACKGROUND", (0, 1), (-1, -1), colors.HexColor("#F3F7FB")),
-                    ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
-                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 6),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
-        )
         selected_label = {
-            "reported": "正式采用原报告概览",
-            "schedule": "正式采用逐月明细合计",
+            "reported": "正式采用原报告概览口径",
+            "schedule": "正式采用逐月明细合计口径",
             "no_upcoming": "已确认无未来一年待缴保费",
         }.get(reconciliation.get("selected_basis"), "缴费口径待人工确认")
         reconciliation_note = reconciliation.get("confirmation_note")
-        reconciliation_text = selected_label
-        if reconciliation_note:
-            reconciliation_text += f"；核对说明：{reconciliation_note}"
+        recon_sub = selected_label + (f"；核对说明：{reconciliation_note}" if reconciliation_note else "")
+
+        recon_kpis = [
+            ("原报告概览", _money(reconciliation.get("reported_total")), "原件月度概览口径", False),
+            ("逐月明细合计", _money(reconciliation.get("schedule_total")), "各月逐单加总", False),
+            ("两者差额", _money(reconciliation.get("difference")), "差额为 0 即完全勾稽", False),
+        ]
+
+        # Separate active payment months (> 0) from zero-payment months to avoid 11 empty rows
+        active_months = [
+            item
+            for item in view["scheduleRows"]
+            if item.get("amount") is None or float(item.get("amount") or 0) > 0
+        ]
+        zero_months = [
+            item
+            for item in view["scheduleRows"]
+            if item.get("amount") is not None and float(item.get("amount") or 0) == 0
+        ]
+        rows_to_display = active_months if active_months else view["scheduleRows"]
         schedule_rows = [
             [
-                Paragraph("月份", table_inverse),
-                Paragraph("月度表金额", table_inverse),
-                Paragraph("逐保单明细", table_inverse),
-                Paragraph("来源", table_inverse),
-                Paragraph("月内勾稽", table_inverse),
+                Paragraph("应交月份", th_left),
+                Paragraph("月度金额", th_right),
+                Paragraph("逐保单明细", th_left),
+                Paragraph("来源", th_center),
+                Paragraph("勾稽", th_center),
             ]
         ]
-        schedule_rows.extend(
-            [
-                Paragraph(item["month"], table_body),
-                Paragraph(_money(item["amount"]), table_body),
-                Paragraph(
-                    "<br/>".join(
-                        f"{entry.get('policy_number') or '保单待确认'} {_money(entry.get('amount'))}"
-                        for entry in item.get("lineItems") or []
-                    )
-                    or "、".join(item["policyNumbers"])
-                    or "明细待补充",
-                    table_tiny,
-                ),
-                Paragraph(
-                    "、".join(f"P{page}" for page in item.get("sourcePages") or [])
-                    or "人工补充",
-                    table_tiny,
-                ),
-                Paragraph(
-                    (
-                        "一致"
-                        if item.get("lineItemsComplete")
-                        and item.get("difference") is not None
-                        and abs(float(item["difference"])) < 0.01
-                        else (
-                            f"差 {_money(item.get('difference'))}"
-                            if item.get("lineItemsComplete")
-                            else "待补充"
-                        )
-                    ),
-                    table_tiny,
-                ),
+        for item in rows_to_display:
+            detail_lines = [
+                f"{escape(str(entry.get('policy_number') or '保单待确认'))}  {_money(entry.get('amount'))}"
+                for entry in item.get("lineItems") or []
             ]
-            for item in view["scheduleRows"]
-        )
-        schedule_table = Table(
-            schedule_rows,
-            colWidths=[25 * mm, 30 * mm, 77 * mm, 20 * mm, 20 * mm],
-            repeatRows=1,
-        )
-        schedule_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#8B1E3F")),
-                    ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, PAPER]),
-                    ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#D9DDD5")),
-                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                ]
+            detail_html = (
+                "<br/>".join(detail_lines)
+                or "、".join(escape(str(n)) for n in item["policyNumbers"])
+                or "无明细"
             )
-        )
-        story.extend(
-            [
-                PageBreak(),
-                Paragraph(f"{'四' if ai_analysis else '三'}、未来缴费与家庭现金流", h2),
-                Paragraph(
-                    "以下为原报告月度待交计划，便于安排现金流；实际扣费以保险公司通知为准。", tiny
-                ),
-                reconciliation_table,
-                Spacer(1, 2 * mm),
-                Paragraph(reconciliation_text, tiny),
-                Spacer(1, 3 * mm),
-                schedule_table,
-                Spacer(1, 8 * mm),
-            ]
-        )
-        if view["annualRows"]:
-            annual_rows = [
-                [Paragraph("年度", table_inverse), Paragraph("预计待交", table_inverse)]
-            ] + [
-                [Paragraph(item["year"], table_body), Paragraph(_money(item["amount"]), table_body)]
-                for item in view["annualRows"]
-            ]
-            annual_table = Table(annual_rows, colWidths=[70 * mm, 102 * mm], repeatRows=1)
-            annual_table.setStyle(
-                TableStyle(
-                    [
-                        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#244B70")),
-                        (
-                            "ROWBACKGROUNDS",
-                            (0, 1),
-                            (-1, -1),
-                            [colors.white, colors.HexColor("#F3F7FB")],
-                        ),
-                        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#CBD5E1")),
-                        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                        ("TOPPADDING", (0, 0), (-1, -1), 5),
-                        ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                    ]
+            check_text = (
+                "一致"
+                if item.get("lineItemsComplete")
+                and item.get("difference") is not None
+                and abs(float(item["difference"])) < 0.01
+                else (
+                    f"差 {_money(item.get('difference'))}"
+                    if item.get("lineItemsComplete")
+                    else "待补充"
                 )
             )
-            story.extend(
+            schedule_rows.append(
                 [
+                    Paragraph(f"<b>{escape(str(item['month']))}</b>", td_left),
+                    Paragraph(f"<b>{_money(item['amount'])}</b>", td_right),
+                    Paragraph(detail_html, td_tiny_left),
                     Paragraph(
-                        f"未来十年待交 {_money(summary.get('future_ten_year_premium'))} · "
-                        f"未来全部待交 {_money(summary.get('future_total_premium'))}",
-                        body,
+                        "、".join(f"P{page}" for page in item.get("sourcePages") or []) or "人工补充",
+                        td_tiny_center,
                     ),
-                    Spacer(1, 3 * mm),
-                    annual_table,
-                    Spacer(1, 8 * mm),
+                    Paragraph(check_text, td_tiny_center),
                 ]
             )
+        schedule_table = Table(
+            schedule_rows,
+            colWidths=[27 * mm, 29 * mm, 88 * mm, 18 * mm, 18 * mm],
+            repeatRows=1,
+        )
+        schedule_table.setStyle(_swiss_table_style(right_cols=(1,), center_cols=(3, 4)))
 
+        cashflow_block: list[Any] = [
+            _SectionHeader(
+                content_w,
+                f"{sec_num:02d}",
+                "未来缴费与家庭现金流",
+                f"{recon_sub} · 实际扣费请以保险公司通知为准",
+                font_reg,
+                font_bold,
+            ),
+            Spacer(1, 3.0 * mm),
+            _KpiStrip(content_w, recon_kpis, font_reg, font_bold),
+            Spacer(1, 3.5 * mm),
+            schedule_table,
+        ]
+        sec_num += 1
+        if active_months and zero_months:
+            zero_labels = "、".join(str(m["month"]) for m in zero_months)
+            cashflow_block.append(Spacer(1, 1.8 * mm))
+            cashflow_block.append(
+                Paragraph(
+                    f"其余 {len(zero_months)} 个月份（{escape(zero_labels)}）原报告均显示 ¥0.00，无计划应交保费。",
+                    tiny,
+                )
+            )
+        cashflow_block.append(Spacer(1, 4.5 * mm))
+
+        # Paired 2-column annual table (fits 10 years in 5 clean rows — zero orphan spill page!)
+        if view["annualRows"]:
+            annual_items = view["annualRows"]
+            half_a = (len(annual_items) + 1) // 2
+            left_a = annual_items[:half_a]
+            right_a = annual_items[half_a:]
+            annual_rows = [
+                [
+                    Paragraph("年度", th_left),
+                    Paragraph("预计待交", th_right),
+                    Paragraph("年度", th_left),
+                    Paragraph("预计待交", th_right),
+                ]
+            ]
+            for idx in range(half_a):
+                la = left_a[idx]
+                ra = right_a[idx] if idx < len(right_a) else None
+                annual_rows.append(
+                    [
+                        Paragraph(escape(str(la["year"])), td_left),
+                        Paragraph(f"<b>{_money(la['amount'])}</b>", td_right),
+                        Paragraph(escape(str(ra["year"])) if ra else "", td_left),
+                        Paragraph(f"<b>{_money(ra['amount'])}</b>" if ra else "", td_right),
+                    ]
+                )
+            annual_table = Table(
+                annual_rows,
+                colWidths=[34 * mm, 56 * mm, 34 * mm, 56 * mm],
+                repeatRows=1,
+            )
+            a_style = _swiss_table_style(right_cols=(1, 3), pad_v=4.8)
+            a_style.add("LINEAFTER", (1, 0), (1, -1), 0.5, PDF_BORDER)
+            annual_table.setStyle(a_style)
+            cashflow_block.extend(
+                [
+                    Paragraph(
+                        f"未来年度待交概览（未来十年 {_money(summary.get('future_ten_year_premium'))} · 未来全部 {_money(summary.get('future_total_premium'))}）",
+                        sub_heading,
+                    ),
+                    Spacer(1, 1.5 * mm),
+                    annual_table,
+                    Spacer(1, 5.0 * mm),
+                ]
+            )
+        story.append(KeepTogether(cashflow_block))
+
+    # Section 05: Policy Detail Table (including Riders!)
     story.extend(
         [
             PageBreak(),
-            Paragraph(f"{'五' if ai_analysis else '四'}、保单明细表", title),
-            Paragraph(
-                "按险种分组列出被保险人、投保人、保单号、产品、日期、交费方式及价值字段。金额均来自原报告，空白字段显示为待确认。",
-                body,
+            _SectionHeader(
+                content_w,
+                f"{sec_num:02d}",
+                "分类保单明细表（含附加险）",
+                "按主险分类列示被保险人、投保人、保单号、主附险产品及关键价值字段；未披露字段标注为待核实",
+                font_reg,
+                font_bold,
             ),
-            Spacer(1, 5 * mm),
+            Spacer(1, 3.5 * mm),
         ]
     )
+
     for category in view["categories"]:
-        label = category["label"]
-        category_color = colors.HexColor(category["color"])
-        category_head = Table(
-            [
-                [
-                    Paragraph(f"{label} · {category['count']} 张", table_inverse),
-                    Paragraph(category["description"], table_inverse),
-                ]
-            ],
-            colWidths=[55 * mm, 117 * mm],
-        )
-        category_head.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, -1), category_color),
-                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 6),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-                ]
-            )
+        band = _CategoryBand(
+            content_w,
+            str(category["label"]),
+            int(category["count"]),
+            str(category["description"]),
+            str(category.get("color") or "#0066CC"),
+            font_reg,
+            font_bold,
         )
         rows = [
             [
-                Paragraph("被保人 / 投保人", table_inverse),
-                Paragraph("保单号", table_inverse),
-                Paragraph("公司", table_inverse),
-                Paragraph("产品名称 / 交费", table_inverse),
-                Paragraph("生效 / 满期", table_inverse),
-                Paragraph("已交 / 现金价值", table_inverse),
+                Paragraph("被保人 / 投保人", th_left),
+                Paragraph("保单号 / 公司", th_left),
+                Paragraph("产品名称与附加险", th_left),
+                Paragraph("生效 / 满期", th_center),
+                Paragraph("已交 / 现价", th_right),
             ]
         ]
         for policy in category["policies"]:
+            insured_str = escape(str(policy.get("insured") or "待确认"))
+            applicant_str = escape(str(policy.get("applicant") or "待确认"))
+            pno_str = escape(str(policy.get("policy_number") or "—"))
+            insurer_str = escape(str(policy.get("insurer") or "待确认"))
+            pname_str = escape(str(policy.get("product_name") or "产品名称待确认"))
+
+            # Only render payment metadata when actually known (hide noisy 待确认·待确认)
+            pay_bits = [
+                str(policy.get(k) or "").strip()
+                for k in ("payment_frequency", "payment_period")
+                if str(policy.get(k) or "").strip()
+                and "待确认" not in str(policy.get(k) or "")
+            ]
+            prod_lines = [f"<b>{pname_str}</b>"]
+            if pay_bits:
+                prod_lines.append(f"<font size='7.0' color='#787880'>{' · '.join(escape(b) for b in pay_bits)}</font>")
+            riders = policy.get("riders") or []
+            for rider in riders[:6]:
+                r_name = escape(str(rider.get("product_name") or "").strip())
+                if r_name:
+                    prod_lines.append(f"<font size='7.1' color='#515154'>附：{r_name}</font>")
+            if len(riders) > 6:
+                prod_lines.append(f"<font size='7.0' color='#787880'>另有 {len(riders) - 6} 项附加险</font>")
+
+            eff_str = escape(str(policy.get("effective_date") or "待确认"))
+            exp_str = escape(str(policy.get("expiry_date") or "待确认"))
             rows.append(
                 [
                     Paragraph(
-                        f"{policy.get('insured') or '待确认'}<br/><font color='#66766F'>投保：{policy.get('applicant') or '待确认'}</font>",
-                        table_tiny,
-                    ),
-                    Paragraph(policy.get("policy_number") or "—", table_tiny),
-                    Paragraph(policy.get("insurer") or "待确认", table_tiny),
-                    Paragraph(
-                        f"{policy.get('product_name') or '产品名称待确认'}<br/>"
-                        f"<font color='#66766F'>{policy.get('payment_frequency') or '频率待确认'} · {policy.get('payment_period') or '期间待确认'}</font>",
-                        table_tiny,
+                        f"<b>{insured_str}</b><br/><font size='7.1' color='#787880'>投保：{applicant_str}</font>",
+                        td_tiny_left,
                     ),
                     Paragraph(
-                        f"{policy.get('effective_date') or '待确认'}<br/>{policy.get('expiry_date') or '待确认'}",
-                        table_tiny,
+                        f"{pno_str}<br/><font size='7.1' color='#787880'>{insurer_str}</font>",
+                        td_tiny_left,
                     ),
+                    Paragraph("<br/>".join(prod_lines), td_tiny_left),
+                    Paragraph(f"{eff_str}<br/><font color='#787880'>{exp_str}</font>", td_tiny_center),
                     Paragraph(
-                        f"{_money(policy.get('total_paid'))}<br/>{_money(policy.get('cash_value'))}",
-                        table_tiny,
+                        f"{_money(policy.get('total_paid'))}<br/><font color='#787880'>{_money(policy.get('cash_value'))}</font>",
+                        td_tiny_right,
                     ),
                 ]
             )
         policy_table = LongTable(
             rows,
-            colWidths=[29 * mm, 23 * mm, 22 * mm, 48 * mm, 25 * mm, 25 * mm],
+            colWidths=[27 * mm, 29 * mm, 72 * mm, 25 * mm, 27 * mm],
             repeatRows=1,
         )
-        policy_table.setStyle(
-            TableStyle(
-                [
-                    ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#334155")),
-                    ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#CBD5E1")),
-                    (
-                        "ROWBACKGROUNDS",
-                        (0, 1),
-                        (-1, -1),
-                        [colors.white, colors.HexColor("#F8FAFC")],
-                    ),
-                    ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-                    ("ALIGN", (0, 0), (-1, -1), "CENTER"),
-                    ("TOPPADDING", (0, 0), (-1, -1), 5),
-                    ("BOTTOMPADDING", (0, 0), (-1, -1), 5),
-                    ("LEFTPADDING", (0, 0), (-1, -1), 4),
-                    ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-                ]
-            )
-        )
-        story.extend([category_head, policy_table, Spacer(1, 5 * mm)])
+        policy_table.setStyle(_swiss_table_style(center_cols=(3,), right_cols=(4,), pad_v=5.2))
+        story.extend([band, Spacer(1, 1.5 * mm), policy_table, Spacer(1, 5.0 * mm)])
 
+    # Advisor signature card
     agent_parts = [data["agent"]["displayName"]]
     if data["agent"].get("phone"):
         agent_parts.append(f"电话 {data['agent']['phone']}")
     if data["agent"].get("wechat"):
         agent_parts.append(f"微信 {data['agent']['wechat']}")
     release = data["release"]
-    release_line = f"系统版本 v{release['version']}"
+    release_line = f"{_provenance(data)}  ·  系统版本 v{release['version']}"
     if release.get("releasedAt"):
         release_line += f" · 发布于 {str(release['releasedAt'])[:10]}"
-    footer_text = [
-        Paragraph(" · ".join(agent_parts), body),
-        Paragraph(DISCLAIMER, tiny),
-        Paragraph(release_line, tiny),
-    ]
-    qr = _qr_bytes(data["agent"].get("qrDataUrl"))
-    if qr:
-        footer = Table(
-            [[footer_text, ReportLabImage(io.BytesIO(qr), width=24 * mm, height=24 * mm)]],
-            colWidths=[142 * mm, 30 * mm],
-        )
-    else:
-        footer = Table([[footer_text]], colWidths=[172 * mm])
-    footer.setStyle(
-        TableStyle(
-            [
-                ("BACKGROUND", (0, 0), (-1, -1), PAPER),
-                ("BOX", (0, 0), (-1, -1), 0.5, colors.HexColor("#D9DDD5")),
-                ("LEFTPADDING", (0, 0), (-1, -1), 10),
-                ("RIGHTPADDING", (0, 0), (-1, -1), 10),
-                ("TOPPADDING", (0, 0), (-1, -1), 6),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 6),
-            ]
+    story.append(Spacer(1, 2.0 * mm))
+    story.append(
+        _AdvisorCard(
+            content_w,
+            "  ·  ".join(agent_parts),
+            DISCLAIMER,
+            release_line,
+            _qr_bytes(data["agent"].get("qrDataUrl")),
+            font_reg,
+            font_bold,
         )
     )
-    story.append(Paragraph(_provenance(data), tiny))
-    story.append(KeepTogether(footer))
 
-    def page(canvas, doc):
-        canvas.saveState()
-        canvas.setFont(font, 7)
-        canvas.setFillColor(MUTED)
-        canvas.drawString(
-            16 * mm,
-            9 * mm,
-            f"v{data['release']['version']} · 快照 {data['snapshotId'] or '草稿'}",
-        )
-        canvas.drawRightString(A4[0] - 16 * mm, 9 * mm, f"第 {doc.page} 页")
-        canvas.restoreState()
-
-    document.build(story, onFirstPage=page, onLaterPages=page)
+    numbered_canvas = _make_numbered_canvas(
+        font_reg,
+        BRAND_FULL_NAME,
+        str(data["customerName"]),
+        str(data["release"]["version"]),
+        str(data["snapshotId"] or "草稿"),
+    )
+    document.build(story, canvasmaker=numbered_canvas)
     raw_pdf = output.getvalue()
     if not password:
         return raw_pdf
@@ -1065,12 +1633,7 @@ def render_pdf(review: Review, profile: AgentProfile | None, password: str | Non
 
 
 def _pil_font(size: int, bold: bool = False) -> ImageFont.FreeTypeFont:
-    bold_candidates = [Path(r"C:\Windows\Fonts\msyhbd.ttc"), _font_path()]
-    selected = (
-        next((path for path in bold_candidates if path.exists()), _font_path())
-        if bold
-        else _font_path()
-    )
+    selected = _font_path(bold=bold)
     return ImageFont.truetype(str(selected), size=size, index=0)
 
 

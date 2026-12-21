@@ -880,7 +880,7 @@ def _build_advisory_diagnosis(
                 "priorityLabel": "保单权属",
                 "title": f"{len(parent_owned)}/{len(policies)} 张保单由父母/他人投保，建议梳理权属",
                 "clientSummary": (
-                    f"有效保单中有 {len(parent_owned)} 张投保人为父母或他人"
+                    f"本次列示保单中有 {len(parent_owned)} 张投保人为父母或他人"
                     "（原件未披露其已交保费与现金价值），"
                     "保单退保权、满期金领取权与投保人豁免均与投保人直接相关。"
                 ),

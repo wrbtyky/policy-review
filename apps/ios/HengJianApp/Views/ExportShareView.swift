@@ -119,9 +119,22 @@ struct ExportShareView: View {
                 format: selectedFormat,
                 password: selectedFormat.supportsPassword ? exportPassword : nil
             )
-            let safeName = (review.customerName ?? "保单检视")
-                .replacingOccurrences(of: "/", with: "-")
-            let filename = "衡见保单检视-\(safeName)-\(selectedFormat.rawValue).\(selectedFormat.fileExtension)"
+            let rawName = review.customerName ?? ""
+            let cleanedChars = rawName.unicodeScalars.filter {
+                !CharacterSet(charactersIn: "\\/:*?\"<>| \t\n\r").contains($0)
+            }
+            let safeName = String(String.UnicodeScalarView(cleanedChars))
+                .trimmingCharacters(in: CharacterSet(charactersIn: "_-"))
+            let displayName = safeName.isEmpty ? "客户" : safeName
+            let formatLabel: String = switch selectedFormat {
+            case .pdf: "保单检视报告"
+            case .summaryPng: "保单检视摘要"
+            case .png: "保单检视长图"
+            case .html: "保单检视离线版"
+            }
+            let reportDate = (review.summary.reportDate ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            let dateSuffix = reportDate.count == 10 ? "-\(reportDate)" : ""
+            let filename = "衡见\(formatLabel)-\(displayName)\(dateSuffix).\(selectedFormat.fileExtension)"
             let url = FileManager.default.temporaryDirectory.appendingPathComponent(filename)
             try data.write(to: url, options: [.atomic, .completeFileProtection])
             exportedFileURL = url
