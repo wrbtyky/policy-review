@@ -16,6 +16,7 @@ struct ReviewDetailView: View {
 
     @State private var showExportSheet = false
     @State private var showReconcileSheet = false
+    @State private var showAddDeadlineSheet = false
     @State private var editingPolicyIndex: Int?
     @State private var pdfSheetPage: Int?
     @State private var showSplitPDF = true
@@ -86,6 +87,18 @@ struct ReviewDetailView: View {
         .sheet(isPresented: $showExportSheet) {
             if let review {
                 ExportShareView(review: review)
+            }
+        }
+        .sheet(isPresented: $showAddDeadlineSheet) {
+            if let review, let customerId = review.customerId {
+                AddDeadlineSheet(
+                    customerId: customerId,
+                    customerName: review.customerName ?? "当前客户",
+                    reviewId: review.id,
+                    policies: review.policies
+                ) { created in
+                    statusBanner = "已新增关键时点「\(created.title)」至「时点」标签页"
+                }
             }
         }
         .sheet(isPresented: $showReconcileSheet) {
@@ -258,15 +271,21 @@ struct ReviewDetailView: View {
 
                     // Policies Section (tap any card to edit)
                     VStack(alignment: .leading, spacing: 10) {
-                        HStack {
+                        HStack(spacing: 10) {
                             Text("保单明细（\(review.policies.count) 份）")
                                 .font(.headline)
                                 .foregroundStyle(HJColors.inkPrimary)
                             Spacer()
                             Button {
+                                showAddDeadlineSheet = true
+                            } label: {
+                                Label("新增时点", systemImage: "plus.circle")
+                                    .font(.caption.weight(.semibold))
+                            }
+                            Button {
                                 Task { await syncDeadlines(review.id) }
                             } label: {
-                                Label("提取关键时点", systemImage: "calendar.badge.plus")
+                                Label("提取时点", systemImage: "calendar.badge.plus")
                                     .font(.caption.weight(.semibold))
                             }
                         }

@@ -240,3 +240,56 @@ def test_clause_reference_binder_separates_versions_and_enforces_tenant_404(monk
             assert client_b.get("/api/v1/deadlines").json() == []
     finally:
         app.dependency_overrides.pop(get_settings, None)
+
+
+def test_deadlines_roll_past_annual_policies_riders_and_schedules() -> None:
+    from app.deadlines import extract_review_deadlines
+
+    review = Review(
+        id="rev-roll",
+        customer_id="cust-roll",
+        status="confirmed",
+        summary_json={
+            "customer_name": "周年测试客户",
+            "report_date": "2026-03-19",
+            "annual_premiums": [
+                {"year": "2026年", "amount": 14599.87},
+                {"year": "2027年", "amount": 14599.87},
+            ],
+        },
+        policies_json=[
+            {
+                "policy_number": "M100**0001",
+                "product_name": "测试一年期住院医疗险",
+                "effective_date": "2025-03-30",
+                "expiry_date": "2026-03-29",
+            },
+            {
+                "policy_number": "L200**0002",
+                "product_name": "测试终身主险",
+                "effective_date": "2012-04-06",
+                "expiry_date": "2079-04-05",
+                "riders": [
+                    {
+                        "product_name": "测试附加一年期医疗险",
+                        "effective_date": "2025-04-06",
+                        "expiry_date": "2026-04-05",
+                    }
+                ],
+            },
+        ],
+        schedules_json=[
+            {
+                "month": "2026年9月",
+                "amount": 14599.87,
+                "policy_numbers": ["L200**0002"],
+            }
+        ],
+        issues_json=[],
+    )
+    extracted = extract_review_deadlines(review, today=date(2026, 12, 21))
+    dates_by_type = {(item["deadline_type"], item["due_date"]) for item in extracted}
+    assert ("renewal", date(2027, 3, 29)) in dates_by_type
+    assert ("grace_period", date(2027, 5, 28)) in dates_by_type
+    assert ("renewal", date(2027, 4, 5)) in dates_by_type
+    assert ("payment_due", date(2027, 9, 1)) in dates_by_type

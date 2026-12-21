@@ -359,6 +359,43 @@ public actor HJAPIClient {
         try await request(path: "/api/v1/deadlines", method: "GET")
     }
 
+    public func createDeadline(
+        customerId: String,
+        reviewId: String? = nil,
+        policyNumber: String? = nil,
+        deadlineType: String,
+        title: String,
+        dueDate: String,
+        notes: String? = nil
+    ) async throws -> PolicyDeadline {
+        struct Body: Encodable {
+            let customer_id: String
+            let review_id: String?
+            let policy_number: String?
+            let deadline_type: String
+            let title: String
+            let due_date: String
+            let notes: String?
+        }
+        return try await request(
+            path: "/api/v1/deadlines",
+            method: "POST",
+            jsonBody: Body(
+                customer_id: customerId,
+                review_id: reviewId,
+                policy_number: policyNumber?.isEmpty == true ? nil : policyNumber,
+                deadline_type: deadlineType,
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines),
+                due_date: dueDate,
+                notes: notes?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true ? nil : notes
+            )
+        )
+    }
+
+    public func deleteDeadline(id: String) async throws {
+        _ = try await rawRequest(path: "/api/v1/deadlines/\(id)", method: "DELETE")
+    }
+
     public func updateDeadline(
         id: String,
         status: String,

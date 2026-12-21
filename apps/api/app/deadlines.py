@@ -55,6 +55,34 @@ def is_group_policy(policy: dict[str, Any]) -> bool:
     return any(keyword in combined for keyword in ("团体", "团险", "雇主", "企业员工"))
 
 
+def _safe_add_years(base: date, years: int) -> date:
+    target_year = base.year + years
+    last_day = monthrange(target_year, base.month)[1]
+    return date(target_year, base.month, min(base.day, last_day))
+
+
+def _roll_annual_date(original: date, lookback: date, horizon: date) -> tuple[date, bool] | None:
+    """Return (due_date, rolled) inside [lookback, horizon] for an annual recurring date."""
+    if lookback <= original <= horizon:
+        return original, False
+    if original > horizon:
+        return None
+    years = max(1, lookback.year - original.year)
+    candidate = _safe_add_years(original, years)
+    while candidate < lookback:
+        years += 1
+        candidate = _safe_add_years(original, years)
+    if lookback <= candidate <= horizon:
+        return candidate, True
+    return None
+
+
+def _is_annual_term(effective: date | None, expiry: date | None) -> bool:
+    if not effective or not expiry:
+        return False
+    return 0 < (expiry - effective).days <= 375
+
+
 def extract_review_deadlines(
     review: Review, *, today: date | None = None
 ) -> list[dict[str, Any]]:
@@ -63,39 +91,67 @@ def extract_review_deadlines(
     horizon = anchor + timedelta(days=365)
     lookback = anchor - timedelta(days=60)
     extracted: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    def _append_unique(entry: dict[str, Any]) -> None:
+        key = entry["source_key"]
+        if key not in seen_keys:
+            seen_keys.add(key)
+            extracted.append(entry)
 
     for policy in review.policies_json or []:
         policy_no = str(policy.get("policy_number") or "").strip()
         product = str(policy.get("product_name") or "未命名保单").strip()
+        effective = _parse_iso_date(policy.get("effective_date"))
         expiry = _parse_iso_date(policy.get("expiry_date"))
         group_flag = is_group_policy(policy)
 
-        if expiry and lookback <= expiry <= horizon:
+        due_result: tuple[date, bool] | None = None
+        if expiry:
+            if lookback <= expiry <= horizon:
+                due_result = (expiry, False)
+            elif expiry < lookback and (group_flag or _is_annual_term(effective, expiry)):
+                due_result = _roll_annual_date(expiry, lookback, horizon)
+
+        if due_result:
+            due_date, rolled = due_result
+            roll_note = (
+                f"（按一年期保单周年日顺延推算，原报告满期 {expiry.isoformat()}，"
+                "请核对最新续保状态）"
+                if rolled and expiry
+                else ""
+            )
             if group_flag:
-                extracted.append(
+                _append_unique(
                     {
-                        "source_key": f"group_expiry:{policy_no}:{expiry.isoformat()}",
+                        "source_key": f"group_expiry:{policy_no}:{due_date.isoformat()}",
                         "policy_number": policy_no or None,
                         "deadline_type": "group_expiry",
                         "title": f"团险到期与续保衔接 · {product}",
-                        "due_date": expiry,
-                        "notes": "核对团险续保方案、员工名单及医疗险转换衔接窗口，需客户确认办妥。",
+                        "due_date": due_date,
+                        "notes": (
+                            "核对团险续保方案、员工名单及医疗险转换衔接窗口，需客户确认办妥。"
+                            + roll_note
+                        ),
                     }
                 )
             else:
-                extracted.append(
+                _append_unique(
                     {
-                        "source_key": f"renewal:{policy_no}:{expiry.isoformat()}",
+                        "source_key": f"renewal:{policy_no}:{due_date.isoformat()}",
                         "policy_number": policy_no or None,
                         "deadline_type": "renewal",
                         "title": f"保单满期/续保核对 · {product}",
-                        "due_date": expiry,
-                        "notes": "核对是否自动续保、扣款账户余额及健康告知/升级条件。",
+                        "due_date": due_date,
+                        "notes": (
+                            "核对是否自动续保、扣款账户余额及健康告知/升级条件。"
+                            + roll_note
+                        ),
                     }
                 )
-                grace_due = expiry + timedelta(days=60)
+                grace_due = due_date + timedelta(days=60)
                 if grace_due <= horizon + timedelta(days=60):
-                    extracted.append(
+                    _append_unique(
                         {
                             "source_key": f"grace:{policy_no}:{grace_due.isoformat()}",
                             "policy_number": policy_no or None,
@@ -103,33 +159,96 @@ def extract_review_deadlines(
                             "title": f"60天宽限期截止提醒 · {product}",
                             "due_date": grace_due,
                             "notes": (
-                            "如到期未完成扣款，宽限期届满可能导致保障中止，请核实扣款成功凭证。"
-                        ),
+                                "如到期未完成扣款，宽限期届满可能导致保障中止，请核实扣款成功凭证。"
+                                + roll_note
+                            ),
                         }
                     )
+
+        # Scan 1-year riders (e.g. annual medical/accident riders under long-term main policies)
+        for rider in policy.get("riders") or []:
+            r_name = str(rider.get("product_name") or "").strip()
+            if not r_name:
+                continue
+            r_eff = _parse_iso_date(rider.get("effective_date")) or effective
+            r_exp = _parse_iso_date(rider.get("expiry_date"))
+            if not r_exp or not _is_annual_term(r_eff, r_exp):
+                continue
+            r_result = _roll_annual_date(r_exp, lookback, horizon)
+            if not r_result:
+                continue
+            r_due, r_rolled = r_result
+            # Skip duplicate if identical to main policy's already-emitted renewal on same date
+            if due_result and due_result[0] == r_due:
+                continue
+            r_note = (
+                f"附加险续保核对（主单 {policy_no or '待确认'}，原报告满期 {r_exp.isoformat()}）；"
+                "请核对是否保证续保及扣款状态。"
+                if r_rolled
+                else (
+                    f"附加险续保核对（主单 {policy_no or '待确认'}）；"
+                    "请核对是否保证续保及扣款状态。"
+                )
+            )
+            _append_unique(
+                {
+                    "source_key": f"rider_renewal:{policy_no}:{r_name[:24]}:{r_due.isoformat()}",
+                    "policy_number": policy_no or None,
+                    "deadline_type": "renewal",
+                    "title": f"附加险续保核对 · {r_name}",
+                    "due_date": r_due,
+                    "notes": r_note,
+                }
+            )
+
+    summary = review.summary_json or {}
+    future_annual_years = {
+        int(m.group(1))
+        for item in (summary.get("annual_premiums") or [])
+        if (item.get("amount") is not None and float(item.get("amount") or 0) > 0)
+        and (m := re.search(r"(\d{4})", str(item.get("year") or "")))
+    }
 
     for row in review.schedules_json or []:
         amount = row.get("amount")
         if amount is None or float(amount) <= 0:
             continue
         month_date = _parse_schedule_month(row.get("month"))
-        if not month_date or not (lookback <= month_date <= horizon):
+        if not month_date:
             continue
-        month_label = str(row.get("month") or month_date.strftime("%Y年%m月"))
+        sched_result: tuple[date, bool] | None = None
+        if lookback <= month_date <= horizon:
+            sched_result = (month_date, False)
+        elif month_date < lookback:
+            rolled_candidate = _roll_annual_date(month_date, lookback, horizon)
+            if rolled_candidate and (
+                not future_annual_years or rolled_candidate[0].year in future_annual_years
+            ):
+                sched_result = rolled_candidate
+        if not sched_result:
+            continue
+        due_date, rolled = sched_result
+        orig_month_label = str(row.get("month") or month_date.strftime("%Y年%m月"))
+        due_month_label = (
+            due_date.strftime("%Y年%m月") if rolled else orig_month_label
+        )
         policy_nos = [str(p) for p in row.get("policy_numbers") or [] if p]
-        extracted.append(
+        base_note = (
+            f"涉及 {len(policy_nos)} 张保单（{'、'.join(policy_nos[:4])}）；"
+            "提醒客户备足扣款余额并确认银行扣款成功。"
+            if policy_nos
+            else "提醒客户备足扣款余额并确认扣款成功。"
+        )
+        if rolled:
+            base_note += f"（按原报告 {orig_month_label} 周年缴费月顺延推算，请核对当年应交金额）"
+        _append_unique(
             {
-                "source_key": f"payment:{month_date.isoformat()}",
+                "source_key": f"payment:{due_date.isoformat()}",
                 "policy_number": policy_nos[0] if len(policy_nos) == 1 else None,
                 "deadline_type": "payment_due",
-                "title": f"{month_label} 应交保费 ¥{float(amount):,.2f}",
-                "due_date": month_date,
-                "notes": (
-                    f"涉及 {len(policy_nos)} 张保单（{'、'.join(policy_nos[:4])}）；"
-                    "提醒客户备足扣款余额并确认银行扣款成功。"
-                    if policy_nos
-                    else "提醒客户备足扣款余额并确认扣款成功。"
-                ),
+                "title": f"{due_month_label} 应交保费 ¥{float(amount):,.2f}",
+                "due_date": due_date,
+                "notes": base_note,
             }
         )
 
