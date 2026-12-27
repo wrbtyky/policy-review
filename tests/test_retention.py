@@ -201,3 +201,85 @@ def test_retention_does_not_requeue_an_already_withdrawn_external_copy(tmp_path)
         assert db.get(Customer, customer_id) is None
 
     engine.dispose()
+
+
+def test_retention_skips_exempt_demo_accounts(tmp_path) -> None:
+    engine = create_engine("sqlite:///:memory:")
+    Base.metadata.create_all(engine)
+    now = datetime.now(UTC)
+    settings = replace(
+        get_settings(),
+        data_retention_days=7,
+        temp_dir=tmp_path,
+        retention_exempt_usernames=("apple_review_demo", "apple_reviewer"),
+    )
+
+    with Session(engine) as db:
+        demo_account = UserAccount(
+            id="demo-account-1",
+            username="apple_review_demo",
+            display_name="审核演示",
+            password_hash="test",
+            role="tester",
+        )
+        alias_account = UserAccount(
+            id="demo-account-2",
+            username="Apple_Reviewer",
+            display_name="审核演示别名",
+            password_hash="test",
+            role="tester",
+        )
+        regular_account = UserAccount(
+            id="regular-account-1",
+            username="regular_tester",
+            display_name="普通用户",
+            password_hash="test",
+            role="tester",
+        )
+        db.add_all([demo_account, alias_account, regular_account])
+        db.flush()
+
+        demo_customer = Customer(
+            account_id=demo_account.id,
+            name="演示客户",
+            created_at=now - timedelta(days=15),
+        )
+        alias_customer = Customer(
+            account_id=alias_account.id,
+            name="别名演示客户",
+            created_at=now - timedelta(days=15),
+        )
+        regular_customer = Customer(
+            account_id=regular_account.id,
+            name="过期普通客户",
+            created_at=now - timedelta(days=15),
+        )
+        db.add_all([demo_customer, alias_customer, regular_customer])
+        db.flush()
+        db.add_all(
+            [
+                Review(
+                    customer_id=demo_customer.id,
+                    created_at=now - timedelta(days=15),
+                ),
+                Review(
+                    customer_id=alias_customer.id,
+                    created_at=now - timedelta(days=15),
+                ),
+                Review(
+                    customer_id=regular_customer.id,
+                    created_at=now - timedelta(days=15),
+                ),
+            ]
+        )
+        db.commit()
+
+        result = cleanup_expired_customer_data(db, settings)
+        assert result["queued_deletions"] == 1
+        assert process_pending_deletions(db, settings) == 1
+
+        remaining_names = sorted(row.name for row in db.query(Customer).all())
+        assert remaining_names == ["别名演示客户", "演示客户"]
+        assert db.query(Review).count() == 2
+
+    engine.dispose()

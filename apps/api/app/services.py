@@ -8,7 +8,7 @@ from pathlib import Path
 from uuid import uuid4
 
 from fastapi import UploadFile
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from .config import Settings, get_settings
@@ -388,11 +388,26 @@ def cleanup_expired_customer_data(db: Session, settings: Settings) -> dict[str, 
     active_deletions = db.query(DeletionJob.customer_id).filter(
         DeletionJob.status.in_(("pending", "syncing", "needs_attention"))
     )
-    customers = (
-        db.query(Customer)
-        .filter(Customer.created_at < cutoff, ~Customer.id.in_(active_deletions))
-        .all()
+    exempt_usernames = {
+        username.strip().lower()
+        for username in settings.retention_exempt_usernames
+        if username.strip()
+    }
+    customer_query = db.query(Customer).filter(
+        Customer.created_at < cutoff, ~Customer.id.in_(active_deletions)
     )
+    if exempt_usernames:
+        exempt_account_ids = [
+            row[0]
+            for row in db.query(UserAccount.id)
+            .filter(func.lower(UserAccount.username).in_(exempt_usernames))
+            .all()
+        ]
+        if exempt_account_ids:
+            customer_query = customer_query.filter(
+                ~Customer.account_id.in_(exempt_account_ids)
+            )
+    customers = customer_query.all()
 
     queued = 0
     for customer in customers:

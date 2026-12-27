@@ -115,6 +115,10 @@ class Settings:
     max_parse_concurrency: int = 2
     allow_self_registration: bool = False
     apple_client_ids: tuple[str, ...] = ()
+    retention_exempt_usernames: tuple[str, ...] = (
+        "apple_review_demo",
+        "apple_reviewer",
+    )
 
     @property
     def ai_enabled(self) -> bool:
@@ -332,6 +336,14 @@ def get_settings() -> Settings:
         apple_client_ids=tuple(
             item.strip()
             for item in os.getenv("APP_APPLE_CLIENT_IDS", "").split(",")
+            if item.strip()
+        ),
+        retention_exempt_usernames=tuple(
+            item.strip().lower()
+            for item in os.getenv(
+                "APP_RETENTION_EXEMPT_USERNAMES",
+                "apple_review_demo,apple_reviewer",
+            ).split(",")
             if item.strip()
         ),
     )
